@@ -10,6 +10,8 @@
 #include <shobjidl.h>
 
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <iterator>
 #include <string>
@@ -328,6 +330,191 @@ private:
     FileList* list_ = nullptr;
 };
 
+// A 32-bit premultiplied BGRA image, ready for AlphaBlend.
+struct RawBitmap {
+    int width = 0;
+    int height = 0;
+    std::vector<uint32_t> pixels;
+};
+
+// Reads an HBITMAP into premultiplied BGRA. Shell thumbnail providers return
+// straight ARGB on some systems and premultiplied on others, so detect which one
+// this is instead of assuming.
+bool ReadRawBitmap(HBITMAP bitmap, RawBitmap& out) {
+    BITMAP info{};
+    if (!GetObjectW(bitmap, sizeof(info), &info)) {
+        return false;
+    }
+    const int width = std::abs(info.bmWidth);
+    const int height = std::abs(info.bmHeight);
+    if (width <= 0 || height <= 0) {
+        return false;
+    }
+    BITMAPINFO dib{};
+    dib.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    dib.bmiHeader.biWidth = width;
+    dib.bmiHeader.biHeight = -height;
+    dib.bmiHeader.biPlanes = 1;
+    dib.bmiHeader.biBitCount = 32;
+    dib.bmiHeader.biCompression = BI_RGB;
+    out.width = width;
+    out.height = height;
+    out.pixels.assign(static_cast<size_t>(width) * height, 0xFF000000u);
+    HDC dc = GetDC(nullptr);
+    const int lines =
+        GetDIBits(dc, bitmap, 0, static_cast<UINT>(height), out.pixels.data(), &dib,
+                  DIB_RGB_COLORS);
+    ReleaseDC(nullptr, dc);
+    if (lines != height) {
+        return false;
+    }
+
+    bool anyTransparent = false;
+    bool anyVisible = false;
+    bool straightAlpha = false;
+    for (uint32_t pixel : out.pixels) {
+        const uint32_t alpha = pixel >> 24;
+        if (alpha == 0) {
+            anyTransparent = true;
+            continue;
+        }
+        anyVisible = true;
+        if (alpha != 255) {
+            anyTransparent = true;
+            const uint32_t r = (pixel >> 16) & 0xFF;
+            const uint32_t g = (pixel >> 8) & 0xFF;
+            const uint32_t b = pixel & 0xFF;
+            if (r > alpha || g > alpha || b > alpha) {
+                straightAlpha = true;
+            }
+        }
+    }
+    if (!anyTransparent || !anyVisible) {
+        for (auto& pixel : out.pixels) {
+            pixel |= 0xFF000000u;
+        }
+        return true;
+    }
+    if (straightAlpha) {
+        for (auto& pixel : out.pixels) {
+            const uint32_t alpha = pixel >> 24;
+            if (alpha == 0) {
+                pixel = 0;
+                continue;
+            }
+            if (alpha == 255) {
+                continue;
+            }
+            const uint32_t r = ((pixel >> 16) & 0xFF) * alpha / 255;
+            const uint32_t g = ((pixel >> 8) & 0xFF) * alpha / 255;
+            const uint32_t b = (pixel & 0xFF) * alpha / 255;
+            pixel = (alpha << 24) | (r << 16) | (g << 8) | b;
+        }
+    }
+    return true;
+}
+
+uint32_t BlendSample(uint32_t a, uint32_t b, double weight) {
+    const double inverse = 1.0 - weight;
+    const auto channel = [&](int shift) {
+        const double value = ((a >> shift) & 0xFF) * inverse + ((b >> shift) & 0xFF) * weight;
+        return static_cast<uint32_t>(std::lround(std::clamp(value, 0.0, 255.0)));
+    };
+    return (channel(24) << 24) | (channel(16) << 16) | (channel(8) << 8) | channel(0);
+}
+
+uint32_t BilinearSample(const RawBitmap& source, double x, double y) {
+    x = std::clamp(x, 0.0, static_cast<double>(source.width - 1));
+    y = std::clamp(y, 0.0, static_cast<double>(source.height - 1));
+    const int x0 = static_cast<int>(std::floor(x));
+    const int y0 = static_cast<int>(std::floor(y));
+    const int x1 = std::min(x0 + 1, source.width - 1);
+    const int y1 = std::min(y0 + 1, source.height - 1);
+    const double tx = x - x0;
+    const double ty = y - y0;
+    const uint32_t top = BlendSample(source.pixels[static_cast<size_t>(y0) * source.width + x0],
+                                     source.pixels[static_cast<size_t>(y0) * source.width + x1],
+                                     tx);
+    const uint32_t bottom =
+        BlendSample(source.pixels[static_cast<size_t>(y1) * source.width + x0],
+                    source.pixels[static_cast<size_t>(y1) * source.width + x1], tx);
+    return BlendSample(top, bottom, ty);
+}
+
+// Scales with bilinear filtering when enlarging and area averaging when
+// shrinking, so thumbnails are not blocky and do not alias.
+HBITMAP ScaleBitmap(const RawBitmap& source, int width, int height) {
+    BITMAPINFO dib{};
+    dib.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    dib.bmiHeader.biWidth = width;
+    dib.bmiHeader.biHeight = -height;
+    dib.bmiHeader.biPlanes = 1;
+    dib.bmiHeader.biBitCount = 32;
+    dib.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP bitmap = CreateDIBSection(nullptr, &dib, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!bitmap || !bits) {
+        if (bitmap) {
+            DeleteObject(bitmap);
+        }
+        return nullptr;
+    }
+    auto* target = static_cast<uint32_t*>(bits);
+    const double scaleX = static_cast<double>(source.width) / width;
+    const double scaleY = static_cast<double>(source.height) / height;
+
+    for (int y = 0; y < height; ++y) {
+        const double top = y * scaleY;
+        const double bottom = (y + 1) * scaleY;
+        const int firstY = std::max(0, static_cast<int>(std::floor(top)));
+        const int lastY = std::min(source.height, static_cast<int>(std::ceil(bottom)));
+        for (int x = 0; x < width; ++x) {
+            const double left = x * scaleX;
+            const double right = (x + 1) * scaleX;
+            const int firstX = std::max(0, static_cast<int>(std::floor(left)));
+            const int lastX = std::min(source.width, static_cast<int>(std::ceil(right)));
+            uint32_t color = 0;
+            if (scaleX < 1.0 || scaleY < 1.0) {
+                color = BilinearSample(source, (left + right) * 0.5 - 0.5,
+                                       (top + bottom) * 0.5 - 0.5);
+            } else {
+                double r = 0, g = 0, b = 0, a = 0, total = 0;
+                for (int sy = firstY; sy < lastY; ++sy) {
+                    const double weightY =
+                        std::min(bottom, sy + 1.0) - std::max(top, static_cast<double>(sy));
+                    if (weightY <= 0) {
+                        continue;
+                    }
+                    for (int sx = firstX; sx < lastX; ++sx) {
+                        const double weightX =
+                            std::min(right, sx + 1.0) - std::max(left, static_cast<double>(sx));
+                        if (weightX <= 0) {
+                            continue;
+                        }
+                        const double weight = weightX * weightY;
+                        const uint32_t pixel =
+                            source.pixels[static_cast<size_t>(sy) * source.width + sx];
+                        a += (pixel >> 24) * weight;
+                        r += ((pixel >> 16) & 0xFF) * weight;
+                        g += ((pixel >> 8) & 0xFF) * weight;
+                        b += (pixel & 0xFF) * weight;
+                        total += weight;
+                    }
+                }
+                if (total > 0) {
+                    const auto clampChannel = [](double value) {
+                        return static_cast<uint32_t>(std::lround(std::clamp(value, 0.0, 255.0)));
+                    };
+                    color = (clampChannel(a / total) << 24) | (clampChannel(r / total) << 16) |
+                            (clampChannel(g / total) << 8) | clampChannel(b / total);
+                }
+            }
+            target[static_cast<size_t>(y) * width + x] = color;
+        }
+    }
+    return bitmap;
+}
+
 }  // namespace
 
 FileList::~FileList() {
@@ -560,12 +747,12 @@ void FileList::setEntries(std::vector<FileEntry> entries, bool preserveScroll) {
             }
         }
     }
+    if (!preserveScroll) {
+        scrollY_ = 0;
+    }
     if (focusRow_ >= 0) {
         anchorRow_ = focusRow_;
         ensureRowVisible(focusRow_);
-    }
-    if (!preserveScroll) {
-        scrollY_ = 0;
     }
     updateMetrics();
     clampScroll();
@@ -604,6 +791,9 @@ void FileList::setFilter(const std::wstring& filter) {
     filter_ = filter;
     rebuildView(false);
     scrollY_ = 0;
+    if (focusRow_ >= 0) {
+        ensureRowVisible(focusRow_);
+    }
     updateMetrics();
     clampScroll();
     invalidate();
@@ -1330,19 +1520,42 @@ HBITMAP FileList::previewFor(const FileEntry& entry, int size) {
     if (found != previews_.end()) {
         return found->second;
     }
-    HBITMAP bitmap = nullptr;
+    HBITMAP source = nullptr;
     IShellItemImageFactory* factory = nullptr;
     if (SUCCEEDED(SHCreateItemFromParsingName(entry.path.c_str(), nullptr,
                                               IID_PPV_ARGS(&factory))) &&
         factory) {
-        SIZE requested{size, size};
-        if (FAILED(factory->GetImage(requested, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK,
-                                     &bitmap)) ||
-            !bitmap) {
-            factory->GetImage(requested, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, &bitmap);
+        // Ask for more than the display box so the shell supplies enough detail;
+        // the result is resampled down below.
+        const int requested = std::min(512, std::max(48, size * 2));
+        SIZE box{requested, requested};
+        if (FAILED(factory->GetImage(box, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK,
+                                     &source)) ||
+            !source) {
+            factory->GetImage(box, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, &source);
         }
         factory->Release();
     }
+    if (!source) {
+        previews_.emplace(key, nullptr);
+        return nullptr;
+    }
+
+    RawBitmap raw;
+    if (!ReadRawBitmap(source, raw)) {
+        DeleteObject(source);
+        previews_.emplace(key, nullptr);
+        return nullptr;
+    }
+    DeleteObject(source);
+
+    // Preserve the source aspect ratio inside the square slot instead of
+    // stretching it.
+    const double scale = std::min(static_cast<double>(size) / raw.width,
+                                  static_cast<double>(size) / raw.height);
+    const int width = std::max(1, static_cast<int>(std::lround(raw.width * scale)));
+    const int height = std::max(1, static_cast<int>(std::lround(raw.height * scale)));
+    HBITMAP bitmap = ScaleBitmap(raw, width, height);
     previews_.emplace(key, bitmap);
     return bitmap;
 }
@@ -1355,6 +1568,13 @@ void FileList::drawPreview(HDC dc, HBITMAP bitmap, int x, int y, int size) {
     if (!GetObjectW(bitmap, sizeof(info), &info)) {
         return;
     }
+    const int width = std::abs(info.bmWidth);
+    const int height = std::abs(info.bmHeight);
+    if (width <= 0 || height <= 0) {
+        return;
+    }
+    const int drawX = x + (size - width) / 2;
+    const int drawY = y + (size - height) / 2;
     HDC memory = CreateCompatibleDC(dc);
     if (!memory) {
         return;
@@ -1362,15 +1582,11 @@ void FileList::drawPreview(HDC dc, HBITMAP bitmap, int x, int y, int size) {
     HGDIOBJ old = SelectObject(memory, bitmap);
     if (info.bmBitsPixel == 32) {
         BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-        if (!AlphaBlend(dc, x, y, size, size, memory, 0, 0, info.bmWidth, info.bmHeight,
-                        blend)) {
-            SetStretchBltMode(dc, HALFTONE);
-            StretchBlt(dc, x, y, size, size, memory, 0, 0, info.bmWidth, info.bmHeight,
-                       SRCCOPY);
+        if (!AlphaBlend(dc, drawX, drawY, width, height, memory, 0, 0, width, height, blend)) {
+            BitBlt(dc, drawX, drawY, width, height, memory, 0, 0, SRCCOPY);
         }
     } else {
-        SetStretchBltMode(dc, HALFTONE);
-        StretchBlt(dc, x, y, size, size, memory, 0, 0, info.bmWidth, info.bmHeight, SRCCOPY);
+        BitBlt(dc, drawX, drawY, width, height, memory, 0, 0, SRCCOPY);
     }
     SelectObject(memory, old);
     DeleteDC(memory);

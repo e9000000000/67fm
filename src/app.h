@@ -86,6 +86,8 @@ private:
     void goBack();
     void goForward();
     void goUp();
+    bool revealEntry(const FileEntry& entry);
+    void goToSelectedFile();
     void refreshActive();
     void activateEntry(int allIndex);
     void openEntry(const FileEntry& entry);

@@ -41,11 +41,19 @@ Do not use GUI automation in automated runs. For a release smoke test:
 - Cycle Details → One column → Two columns → icon views with Ctrl+wheel.
 - Open View → List Font / Interface Font and change face/size.
 - Confirm icon views show image/file previews.
+- Check landscape/portrait images are aspect-fitted (not stretched) and that a
+  PNG with transparency blends into the row background without halos or blocks.
 - Drag details column separators and confirm widths persist after restart.
 - Press Ctrl+G and confirm the Go menu opens, including Videos.
 - Use Open in Terminal (Ctrl+Alt+T) on a folder.
 - Set as Default File Manager, run `start .` in cmd, then restore Explorer.
 - Create a folder and a file with New Folder / New File, then rename inline.
+  Confirm the item stays selected and visible.
+- Search all subfolders, select a match, then press Esc; confirm the file's
+  folder opens with the file selected. Repeat using right-click → Go to File.
+- Go up a level and confirm the folder you left is selected and scrolled into view.
+- Click the path to edit it, then click the file list; confirm the address edit
+  closes and the text is no longer selected.
 - Copy an item into its own folder and confirm `name_2`, then `name_3`.
 - Create/rename/delete an item; confirm Recycle Bin behavior.
 - Open a ZIP, descend into a folder, extract one file and all files.

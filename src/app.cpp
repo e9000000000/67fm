@@ -680,7 +680,72 @@ void App::goUp() {
         setStatusMessage(L"Already at the top.");
         return;
     }
+    std::wstring leaving;
+    if (tab->location.archive) {
+        leaving = tab->location.inner.empty() ? FileNameOf(tab->location.fsPath)
+                                             : FileNameOf(tab->location.inner);
+    } else {
+        leaving = FileNameOf(tab->location.fsPath);
+    }
+    tab->selectAfterLoad = leaving;
     navigate(*tab, up);
+}
+
+bool App::revealEntry(const FileEntry& entry) {
+    Tab* tab = activeTab();
+    if (!tab) {
+        return false;
+    }
+    if (tab->location.archive) {
+        if (entry.inner.empty()) {
+            return false;
+        }
+        const size_t slash = entry.inner.find_last_of(L'\\');
+        const std::wstring innerDir =
+            slash == std::wstring::npos ? std::wstring() : entry.inner.substr(0, slash);
+        tab->selectAfterLoad = FileNameOf(entry.inner);
+        if (PathsEqual(innerDir, tab->location.inner)) {
+            loadTab(*tab, true);
+        } else {
+            navigate(*tab, Location::InArchive(tab->location.fsPath, innerDir));
+        }
+        updateTabBar();
+        updateTitle();
+        return true;
+    }
+    if (entry.path.empty()) {
+        return false;
+    }
+    const std::wstring parent = DirectoryOf(entry.path);
+    if (PathsEqual(parent, tab->location.fsPath)) {
+        for (size_t i = 0; i < tab->entries.size(); ++i) {
+            if (PathsEqual(tab->entries[i].path, entry.path)) {
+                fileList_.selectIndex(static_cast<int>(i));
+                fileList_.focus();
+                return true;
+            }
+        }
+        return false;
+    }
+    if (!DirectoryExists(parent)) {
+        return false;
+    }
+    tab->selectAfterLoad = FileNameOf(entry.path);
+    navigate(*tab, Location::FileSystem(parent));
+    updateTabBar();
+    updateTitle();
+    return true;
+}
+
+void App::goToSelectedFile() {
+    const auto selected = fileList_.selectedEntries();
+    if (selected.empty()) {
+        setStatusMessage(L"Nothing is selected.");
+        return;
+    }
+    if (!revealEntry(selected.front())) {
+        setStatusMessage(L"Cannot locate the selected item.");
+    }
 }
 
 void App::refreshActive() {
@@ -1140,8 +1205,9 @@ void App::newFolder() {
         ShowError(hwnd_, GetErrorText(L"Cannot create " + path, GetLastError()));
         return;
     }
-    loadTab(*tab, true);
     const std::wstring name = FileNameOf(path);
+    tab->selectAfterLoad = name;
+    loadTab(*tab, true);
     fileList_.beginRenameName(name);
     setStatusMessage(L"Created " + name);
 }
@@ -1163,8 +1229,9 @@ void App::newFile() {
         return;
     }
     CloseHandle(file);
-    loadTab(*tab, true);
     const std::wstring name = FileNameOf(path);
+    tab->selectAfterLoad = name;
+    loadTab(*tab, true);
     fileList_.beginRenameName(name);
     setStatusMessage(L"Created " + name);
 }
@@ -1221,6 +1288,7 @@ void App::commitRename(int allIndex) {
         ShowError(hwnd_, GetErrorText(L"Cannot rename " + oldPath, GetLastError()));
         return;
     }
+    tab->selectAfterLoad = newName;
     refreshActive();
     setStatusMessage(L"Renamed");
 }
@@ -1405,6 +1473,9 @@ void App::showFileContextMenu(POINT point, int viewRow) {
     add(kCmdOpenWith, L"Open with...", hasSelection && !archive);
     add(kCmdOpenExplorer, L"Show in Explorer", hasSelection || tab != nullptr);
     add(kCmdOpenTerminal, L"Open in Terminal", tab != nullptr, L"Ctrl+Alt+T");
+    if (searchResultsActive_) {
+        add(kCmdGoToFile, L"Go to File", hasSelection);
+    }
     if (archive) {
         add(kCmdExtract, L"Extract...", hasSelection, L"Ctrl+E");
         add(kCmdExtractAll, L"Extract All...", true);
@@ -1561,8 +1632,20 @@ void App::applySearch() {
     }
     if (!visible || query.empty()) {
         if (searchResultsActive_ && tab->loaded) {
+            FileEntry match;
+            bool hasMatch = false;
+            if (const FileEntry* focused = fileList_.entryAt(fileList_.focusedIndex())) {
+                match = *focused;
+                hasMatch = true;
+            }
             fileList_.setEntries(tab->entries, false);
             searchResultsActive_ = false;
+            fileList_.setFilter(L"");
+            if (!visible && hasMatch) {
+                revealEntry(match);
+            }
+            updateStatus();
+            return;
         }
         fileList_.setFilter(L"");
         updateStatus();
@@ -1863,6 +1946,9 @@ void App::onCommand(UINT id) {
         break;
     case kCmdOpenTerminal:
         openTerminal();
+        break;
+    case kCmdGoToFile:
+        goToSelectedFile();
         break;
     case kCmdCut:
         if (FocusIsEdit()) {

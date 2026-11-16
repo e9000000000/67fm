@@ -352,6 +352,15 @@ const std::wstring& PathBar::crumbPath(int index) const {
 LRESULT CALLBACK PathBar::EditProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam,
                                    UINT_PTR, DWORD_PTR refData) {
     auto* self = reinterpret_cast<PathBar*>(refData);
+    if (self && message == WM_KILLFOCUS) {
+        // Clicking anywhere outside the address edit leaves edit mode and clears
+        // the highlighted path text.
+        if (self->editing_) {
+            self->editing_ = false;
+            ShowWindow(hwnd, SW_HIDE);
+            self->invalidate();
+        }
+    }
     if (self && message == WM_KEYDOWN) {
         if (wParam == VK_RETURN) {
             const std::wstring text = self->editedText();

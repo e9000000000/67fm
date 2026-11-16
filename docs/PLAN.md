@@ -29,6 +29,8 @@ deliberately not copied.
 - Per-user Set as Default File Manager / Restore Windows Explorer Default.
 - New folder, new file, inline rename, recycle-bin delete, cut/copy/paste with
   `name_2`, `name_3`, ... names for colliding pastes.
+- New/renamed items, up-navigation and closing a search select and scroll the
+  relevant row into view; search results have Go to File.
 - Go menu includes Desktop, Documents, Downloads, Pictures, Videos, Home, This PC.
 - Drag files in from Explorer and out to Explorer, browsers, and chat apps.
 

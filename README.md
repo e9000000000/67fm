@@ -17,7 +17,8 @@ fast: no browser engine, no installer, no telemetry, no background indexer.
 - Zoomable view modes: `Ctrl+wheel`, `Ctrl++`, `Ctrl+-`, or `Ctrl+0` moves
   through Details → One column → Two columns → Small icons → Medium icons →
   Large icons → Extra large icons. File previews/thumbnails appear in every view
-  mode. **List Font** and **Interface Font** are separate dialogs in the View
+  mode, scaled to preserve aspect ratio with transparent areas blended into the
+  row background. **List Font** and **Interface Font** are separate dialogs in the View
   menu; the UI font covers tabs, menus, path bar, and search bar.
 - **File operations.** Cut/copy/paste (a pasted item that collides gets a
   `name_2`, `name_3`, ... name), new folder, new file, delete to the Recycle Bin,
@@ -32,7 +33,9 @@ fast: no browser engine, no installer, no telemetry, no background indexer.
   download it into the current folder.
 - **Bottom filter.** Press `Ctrl+F` to open a filter bar at the bottom; `Esc`
   closes it and clears the filter. The right-side button switches between
-  filtering this folder and searching all subfolders recursively.
+  filtering this folder and searching all subfolders recursively. Right-click a
+  match and choose **Go to File** to open its folder with the file selected;
+  closing the search on a selected match does the same.
 
 ## Build
 

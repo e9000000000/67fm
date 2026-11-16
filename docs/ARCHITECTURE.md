@@ -26,7 +26,9 @@ right; only the tabs scroll when there are too many.
 There are no back/forward/up buttons. History and parent navigation are keyboard
 only: `Alt+Left`, `Alt+Right`, `Alt+Up` (and `Backspace` from the list). The
 breadcrumb row renders the location as one path string with backslash separators;
-the last segment is highlighted, and each segment remains a click target. It
+the last segment is highlighted, and each segment remains a click target. Clicking
+the empty part of the row opens the address edit with the whole path selected;
+losing focus to another control closes the edit and clears the selection. It
 reserves its right edge for a transient message when an action reports one.
 `Ctrl+F` shows the bottom `SearchBar`; `Esc` closes it and clears the filter.
 
@@ -46,7 +48,9 @@ Filesystem recursion runs on a worker:
 - results keep the normal tab listing intact; each result's `name` is the path
   relative to the search root and `path` is the full filesystem path;
 - the UI swaps the list to results and restores the normal listing when the
-  filter closes or becomes empty.
+  filter closes or becomes empty. Closing the search with a match selected
+  navigates to that match's folder and selects it; right-click → **Go to File**
+  performs the same navigation from the result list.
 
 ZIP recursion uses `ZipArchive::Search` synchronously over the in-memory central
 directory, with the same relative-name/full-virtual-path scheme. Opening a
@@ -71,6 +75,14 @@ virtualized tile grid, with one or two tiles per row in the column modes and a
 computed number of icon tiles per row. Every view mode requests shell thumbnails
 (images, documents, videos where available) and falls back to the shell file-type
 icon, so every file has a visual.
+
+Thumbnails are requested at twice the display slot with `BIGGERSIZEOK`; the shell
+returns an aspect-preserving bitmap that may be straight ARGB or premultiplied.
+`FileList` normalizes it to premultiplied BGRA, then resamples it with area
+averaging for shrinking and bilinear filtering for growing, and centers it inside
+the square slot. The fitted result is cached per path and display size, so
+non-square images are never stretched and transparent images blend cleanly with
+the row background.
 
 Font face and point size are two settings, both edited through the native
 `ChooseFont` dialog: **List Font** (file names/details) and **Interface Font**
@@ -121,7 +133,10 @@ directory and ZIP.
 Painting is virtualized: only rows intersecting the client area are drawn. Tabs
 store only the first visible row, not a view object. Sorting is folder-first,
 then by the selected column, then by name. Selection is preserved across sort and
-refresh by entry path (or name when an entry has no path).
+refresh by entry path (or name when an entry has no path). When a refresh keeps a
+focused entry, the list scrolls it back into view. Creating or renaming an item,
+going up a level, and closing a search all use `Tab::selectAfterLoad` so the
+target row ends up selected and visible.
 
 The list has no native scrollbar; it draws and hit-tests a dark thumb and uses
 the mouse wheel. The inline rename `EDIT` is a child of `FileList`, positioned

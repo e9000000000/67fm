@@ -28,7 +28,10 @@ M0–M4 are complete. The app builds as one x64 executable (~610 KiB) and has:
 - a virtualized, custom-drawn details list (Name, Size, Date modified, Type)
   with folder-first sorting, column sorting, draggable column separators,
   keyboard navigation, type-ahead, multi-select, inline rename, and a dark
-  scrollbar;
+  scrollbar; new items, renamed items, up-navigation, and a closing search all
+  select and scroll the relevant row into view;
+- recursive search results offer right-click → Go to File (navigate to the
+  containing folder and select the match);
 - filesystem browsing, hidden-file toggle, new folder, new file, delete to Recycle
   Bin, cut/copy/paste (colliding pastes become `name_2`, `name_3`, ...), copy
   path, properties, Open With, Show in Explorer, and Open in Terminal (67t next
@@ -212,8 +215,12 @@ drop, DPI 125/150/200%, second launch.
   junction directories are not followed.
 - ZIP recursive search runs synchronously over the in-memory central directory.
 - Icon previews use `IShellItemImageFactory` (thumbnail first, file icon
-  fallback), are cached per path and requested size, and the cache is cleared on
-  folder, view-mode, or font changes.
+  fallback) with a request of twice the display slot. The returned bitmap is
+  converted to premultiplied alpha (shell providers may return straight ARGB),
+  resampled with area averaging when shrinking and bilinear when growing, and
+  aspect-fitted inside the square slot instead of being stretched. Results are
+  cached per path and display size; the cache is cleared on folder, view-mode, or
+  font changes.
 - ZIP entry names are case-sensitive; navigation compares case-insensitively to
   match Windows expectations, extraction uses the exact entry name.
 - `mz_zip_reader_init_cfile` does not close the `FILE*`; `ZipArchive::Close` owns it.

@@ -19,6 +19,7 @@ enum : unsigned int {
     kCmdOpenWith,
     kCmdOpenExplorer,
     kCmdOpenTerminal,
+    kCmdGoToFile,
     kCmdCut,
     kCmdCopy,
     kCmdPaste,
