@@ -9,11 +9,14 @@
 struct FileEntry {
     std::wstring name;
     std::wstring path;       // full filesystem path, when applicable
+    std::vector<unsigned char> recycleId; // Shell child PIDL; empty for ordinary entries
     std::wstring inner;      // path inside an archive, when applicable
     unsigned long long size = 0;
     FILETIME modified{};
     DWORD attributes = 0;
     bool directory = false;
+    bool folderSizeKnown = false;
+    bool folderSizePartial = false;
     bool archive = false;    // ZIP file that can be opened as a folder
 
     bool IsContainer() const { return directory || archive; }

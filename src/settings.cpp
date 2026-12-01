@@ -22,6 +22,8 @@ bool LoadSettingsFile(const std::wstring& path, Settings& settings) {
         return false;
     }
     settings.showHidden = root["showHidden"].asBool(false);
+    settings.calculateFolderSizes = root["calculateFolderSizes"].asBool(false);
+    settings.fastNtfsSizes = root["fastNtfsSizes"].asBool(false);
     settings.sortColumn = static_cast<int>(root["sortColumn"].asInt(0));
     settings.sortAscending = root["sortAscending"].asBool(true);
     settings.viewMode = static_cast<int>(root["viewMode"].asInt(root["zoom"].asInt(0)));
@@ -76,6 +78,8 @@ bool SaveSettingsFile(const std::wstring& path, const Settings& settings) {
     Json root = Json::MakeObject();
     root["version"] = Json(1);
     root["showHidden"] = Json(settings.showHidden);
+    root["calculateFolderSizes"] = Json(settings.calculateFolderSizes);
+    root["fastNtfsSizes"] = Json(settings.fastNtfsSizes);
     root["sortColumn"] = Json(settings.sortColumn);
     root["sortAscending"] = Json(settings.sortAscending);
     root["viewMode"] = Json(settings.viewMode);

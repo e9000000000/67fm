@@ -7,9 +7,11 @@
 // address bar accepts.
 struct Location {
     bool archive = false;
+    bool recycleBin = false;
     std::wstring fsPath;  // filesystem folder, or filesystem path to the archive
     std::wstring inner;   // inside the archive, backslash separated, no leading slash
 
+    static Location RecycleBin();
     static Location FileSystem(std::wstring path);
     static Location InArchive(std::wstring archivePath, std::wstring inner = {});
 

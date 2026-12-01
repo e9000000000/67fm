@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "filelist.h"
+#include "foldersize.h"
 #include "location.h"
 #include "menubar.h"
 #include "pathbar.h"
@@ -104,6 +105,7 @@ private:
     void showFontDialog(bool interfaceFont);
     void applyUiFont();
 
+    void restoreRecycledSelection();
     void copySelection(bool cut);
     void paste();
     void deleteSelection();
@@ -144,6 +146,9 @@ private:
     std::vector<std::unique_ptr<Tab>> tabs_;
     int active_ = -1;
     Settings settings_;
+    std::map<std::wstring, int> folderScrollRows_;
+    FolderSizes folderSizes_;
+    bool folderSizesStarted_ = false;
     UINT dpi_ = 96;
     bool closing_ = false;
     std::wstring statusMessage_;

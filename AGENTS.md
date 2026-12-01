@@ -96,6 +96,10 @@ src/
   theme.h           palette and UI metrics
   location.*        filesystem vs archive location model and path parsing
   fs.*              directory enumeration and entry sorting
+  recyclebin.*      shell Recycle Bin listing and native batch Restore
+  foldersize.*      cancellable folder-size workers and result delivery
+  ntfssize.*        read-only NTFS MFT decoding and size aggregation
+  ntfshelper.*      optional elevated same-EXE scanner, authenticated local pipe
   zip.*             ZIP listing/extraction on top of miniz
   download.*        WinHTTP download, HTML/URL extraction, filename derivation
   session.*         session.json load/save
@@ -184,7 +188,7 @@ names, filesystem and archive location parsing, archive up/join/display, session
 and settings (including view mode, font face/size, and search-scope) round trips,
 single-instance payloads, drag-out `CF_HDROP` data, ZIP
 creation/listing/extraction/extract-all/search, and invalid paths. Expect
-`summary passed=41 failed=0`.
+`summary passed=66 failed=0`.
 
 Manual smoke (only when necessary, never in automated runs): tabs, breadcrumbs,
 Ctrl+F bottom filter and scope toggle, Ctrl+wheel zoom, category burger, rename,
@@ -214,13 +218,13 @@ drop, DPI 125/150/200%, second launch.
   generation counter and canceled jobs stop at the next directory. Symlink/
   junction directories are not followed.
 - ZIP recursive search runs synchronously over the in-memory central directory.
-- Icon previews use `IShellItemImageFactory` (thumbnail first, file icon
-  fallback) with a request of twice the display slot. The returned bitmap is
-  converted to premultiplied alpha (shell providers may return straight ARGB),
-  resampled with area averaging when shrinking and bilinear when growing, and
-  aspect-fitted inside the square slot instead of being stretched. Results are
-  cached per path and display size; the cache is cleared on folder, view-mode, or
-  font changes.
+- Details uses native GDI icons without shell thumbnail calls. Other views request
+  previews only for common image and video extensions, through one background worker in
+  `previews.*`. Never invoke shell providers from painting or for `.mts` source
+  files (Windows treats them as videos). Only visible media files are queued; the
+  512-result LRU cache is cleared on folder, view-mode, or font changes. Results
+  from obsolete generations are discarded. The worker normalizes premultiplied
+  alpha, resamples, and aspect-fits images. UI polling stops when work finishes.
 - ZIP entry names are case-sensitive; navigation compares case-insensitively to
   match Windows expectations, extraction uses the exact entry name.
 - `mz_zip_reader_init_cfile` does not close the `FILE*`; `ZipArchive::Close` owns it.
@@ -229,3 +233,15 @@ drop, DPI 125/150/200%, second launch.
   delete later.
 - Custom chrome needs `WM_NCCALCSIZE` plus `WM_NCHITTEST`; child controls return
   `HTTRANSPARENT`/`HTCAPTION` where appropriate.
+
+- Folder sizes are opt-in (View > Calculate Folder Sizes), with animated pending
+  indicators. Fast NTFS Folder Sizes (Administrator) optionally uses a read-only,
+  elevated process of the same EXE; the UI stays unelevated. There is no service
+  or saved size index. It reads the whole volume MFT for each request, so ordinary
+  enumeration can be cheaper for small folders. Measurements and restrictions are
+  in docs/TESTING.md. Automated self-tests never request elevation.
+
+- Ctrl+G > Recycle Bin opens a virtual tab (shell:RecycleBinFolder). Restore uses
+  the shell's undelete verb on selected PIDLs, including multiple identical names.
+  Never treat recycled-entry paths as ordinary filesystem paths or manipulate $I/$R
+  files directly. Recursive search and folder-size scans do not run in this view.

@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <cwctype>
 #include <iterator>
 #include <string>
 #include <vector>
@@ -331,190 +332,6 @@ private:
 };
 
 // A 32-bit premultiplied BGRA image, ready for AlphaBlend.
-struct RawBitmap {
-    int width = 0;
-    int height = 0;
-    std::vector<uint32_t> pixels;
-};
-
-// Reads an HBITMAP into premultiplied BGRA. Shell thumbnail providers return
-// straight ARGB on some systems and premultiplied on others, so detect which one
-// this is instead of assuming.
-bool ReadRawBitmap(HBITMAP bitmap, RawBitmap& out) {
-    BITMAP info{};
-    if (!GetObjectW(bitmap, sizeof(info), &info)) {
-        return false;
-    }
-    const int width = std::abs(info.bmWidth);
-    const int height = std::abs(info.bmHeight);
-    if (width <= 0 || height <= 0) {
-        return false;
-    }
-    BITMAPINFO dib{};
-    dib.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    dib.bmiHeader.biWidth = width;
-    dib.bmiHeader.biHeight = -height;
-    dib.bmiHeader.biPlanes = 1;
-    dib.bmiHeader.biBitCount = 32;
-    dib.bmiHeader.biCompression = BI_RGB;
-    out.width = width;
-    out.height = height;
-    out.pixels.assign(static_cast<size_t>(width) * height, 0xFF000000u);
-    HDC dc = GetDC(nullptr);
-    const int lines =
-        GetDIBits(dc, bitmap, 0, static_cast<UINT>(height), out.pixels.data(), &dib,
-                  DIB_RGB_COLORS);
-    ReleaseDC(nullptr, dc);
-    if (lines != height) {
-        return false;
-    }
-
-    bool anyTransparent = false;
-    bool anyVisible = false;
-    bool straightAlpha = false;
-    for (uint32_t pixel : out.pixels) {
-        const uint32_t alpha = pixel >> 24;
-        if (alpha == 0) {
-            anyTransparent = true;
-            continue;
-        }
-        anyVisible = true;
-        if (alpha != 255) {
-            anyTransparent = true;
-            const uint32_t r = (pixel >> 16) & 0xFF;
-            const uint32_t g = (pixel >> 8) & 0xFF;
-            const uint32_t b = pixel & 0xFF;
-            if (r > alpha || g > alpha || b > alpha) {
-                straightAlpha = true;
-            }
-        }
-    }
-    if (!anyTransparent || !anyVisible) {
-        for (auto& pixel : out.pixels) {
-            pixel |= 0xFF000000u;
-        }
-        return true;
-    }
-    if (straightAlpha) {
-        for (auto& pixel : out.pixels) {
-            const uint32_t alpha = pixel >> 24;
-            if (alpha == 0) {
-                pixel = 0;
-                continue;
-            }
-            if (alpha == 255) {
-                continue;
-            }
-            const uint32_t r = ((pixel >> 16) & 0xFF) * alpha / 255;
-            const uint32_t g = ((pixel >> 8) & 0xFF) * alpha / 255;
-            const uint32_t b = (pixel & 0xFF) * alpha / 255;
-            pixel = (alpha << 24) | (r << 16) | (g << 8) | b;
-        }
-    }
-    return true;
-}
-
-uint32_t BlendSample(uint32_t a, uint32_t b, double weight) {
-    const double inverse = 1.0 - weight;
-    const auto channel = [&](int shift) {
-        const double value = ((a >> shift) & 0xFF) * inverse + ((b >> shift) & 0xFF) * weight;
-        return static_cast<uint32_t>(std::lround(std::clamp(value, 0.0, 255.0)));
-    };
-    return (channel(24) << 24) | (channel(16) << 16) | (channel(8) << 8) | channel(0);
-}
-
-uint32_t BilinearSample(const RawBitmap& source, double x, double y) {
-    x = std::clamp(x, 0.0, static_cast<double>(source.width - 1));
-    y = std::clamp(y, 0.0, static_cast<double>(source.height - 1));
-    const int x0 = static_cast<int>(std::floor(x));
-    const int y0 = static_cast<int>(std::floor(y));
-    const int x1 = std::min(x0 + 1, source.width - 1);
-    const int y1 = std::min(y0 + 1, source.height - 1);
-    const double tx = x - x0;
-    const double ty = y - y0;
-    const uint32_t top = BlendSample(source.pixels[static_cast<size_t>(y0) * source.width + x0],
-                                     source.pixels[static_cast<size_t>(y0) * source.width + x1],
-                                     tx);
-    const uint32_t bottom =
-        BlendSample(source.pixels[static_cast<size_t>(y1) * source.width + x0],
-                    source.pixels[static_cast<size_t>(y1) * source.width + x1], tx);
-    return BlendSample(top, bottom, ty);
-}
-
-// Scales with bilinear filtering when enlarging and area averaging when
-// shrinking, so thumbnails are not blocky and do not alias.
-HBITMAP ScaleBitmap(const RawBitmap& source, int width, int height) {
-    BITMAPINFO dib{};
-    dib.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    dib.bmiHeader.biWidth = width;
-    dib.bmiHeader.biHeight = -height;
-    dib.bmiHeader.biPlanes = 1;
-    dib.bmiHeader.biBitCount = 32;
-    dib.bmiHeader.biCompression = BI_RGB;
-    void* bits = nullptr;
-    HBITMAP bitmap = CreateDIBSection(nullptr, &dib, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (!bitmap || !bits) {
-        if (bitmap) {
-            DeleteObject(bitmap);
-        }
-        return nullptr;
-    }
-    auto* target = static_cast<uint32_t*>(bits);
-    const double scaleX = static_cast<double>(source.width) / width;
-    const double scaleY = static_cast<double>(source.height) / height;
-
-    for (int y = 0; y < height; ++y) {
-        const double top = y * scaleY;
-        const double bottom = (y + 1) * scaleY;
-        const int firstY = std::max(0, static_cast<int>(std::floor(top)));
-        const int lastY = std::min(source.height, static_cast<int>(std::ceil(bottom)));
-        for (int x = 0; x < width; ++x) {
-            const double left = x * scaleX;
-            const double right = (x + 1) * scaleX;
-            const int firstX = std::max(0, static_cast<int>(std::floor(left)));
-            const int lastX = std::min(source.width, static_cast<int>(std::ceil(right)));
-            uint32_t color = 0;
-            if (scaleX < 1.0 || scaleY < 1.0) {
-                color = BilinearSample(source, (left + right) * 0.5 - 0.5,
-                                       (top + bottom) * 0.5 - 0.5);
-            } else {
-                double r = 0, g = 0, b = 0, a = 0, total = 0;
-                for (int sy = firstY; sy < lastY; ++sy) {
-                    const double weightY =
-                        std::min(bottom, sy + 1.0) - std::max(top, static_cast<double>(sy));
-                    if (weightY <= 0) {
-                        continue;
-                    }
-                    for (int sx = firstX; sx < lastX; ++sx) {
-                        const double weightX =
-                            std::min(right, sx + 1.0) - std::max(left, static_cast<double>(sx));
-                        if (weightX <= 0) {
-                            continue;
-                        }
-                        const double weight = weightX * weightY;
-                        const uint32_t pixel =
-                            source.pixels[static_cast<size_t>(sy) * source.width + sx];
-                        a += (pixel >> 24) * weight;
-                        r += ((pixel >> 16) & 0xFF) * weight;
-                        g += ((pixel >> 8) & 0xFF) * weight;
-                        b += (pixel & 0xFF) * weight;
-                        total += weight;
-                    }
-                }
-                if (total > 0) {
-                    const auto clampChannel = [](double value) {
-                        return static_cast<uint32_t>(std::lround(std::clamp(value, 0.0, 255.0)));
-                    };
-                    color = (clampChannel(a / total) << 24) | (clampChannel(r / total) << 16) |
-                            (clampChannel(g / total) << 8) | clampChannel(b / total);
-                }
-            }
-            target[static_cast<size_t>(y) * width + x] = color;
-        }
-    }
-    return bitmap;
-}
-
 }  // namespace
 
 FileList::~FileList() {
@@ -760,6 +577,42 @@ void FileList::setEntries(std::vector<FileEntry> entries, bool preserveScroll) {
     invalidate();
 }
 
+bool FileList::folderSizePending(const FileEntry& entry) const {
+    return calculatingFolderSizes_ && entry.directory && !entry.folderSizeKnown &&
+           !(entry.attributes & FILE_ATTRIBUTE_REPARSE_POINT);
+}
+
+std::wstring FileList::sizeText(const FileEntry& entry) const {
+    if (folderSizePending(entry)) {
+        static const wchar_t* frames[] = {L"\u25CF \u00B7 \u00B7", L"\u00B7 \u25CF \u00B7", L"\u00B7 \u00B7 \u25CF"};
+        return frames[(GetTickCount64() / 250) % 3];
+    }
+    return (entry.folderSizePartial ? L"\u2265 " : L"") + FormatBytes(entry.size);
+}
+
+void FileList::animateFolderSizes(bool active) {
+    const bool changed = calculatingFolderSizes_ != active;
+    calculatingFolderSizes_ = active;
+    if (changed || active) invalidate();
+}
+
+void FileList::updateFolderSizes(const std::vector<FolderSizeResult>& results) {
+    const int focus = focusedIndex();
+    const int anchor = allIndexFromRow(anchorRow_);
+    for (const auto& result : results) {
+        auto& entry = entries_[result.index];
+        entry.size = result.size;
+        entry.folderSizeKnown = true;
+        entry.folderSizePartial = result.partial;
+    }
+    if (sortColumn_ == 1 && !renaming_) {
+        rebuildView(true);
+        focusRow_ = viewRowOf(focus);
+        anchorRow_ = viewRowOf(anchor);
+    }
+    invalidate();
+}
+
 void FileList::clearEntries(const std::wstring& message) {
     clearPreviews();
     entries_.clear();
@@ -788,6 +641,7 @@ void FileList::setSort(int column, bool ascending) {
 }
 
 void FileList::setFilter(const std::wstring& filter) {
+    if (filter_ == filter) return;
     filter_ = filter;
     rebuildView(false);
     scrollY_ = 0;
@@ -839,12 +693,8 @@ void FileList::setFont(const std::wstring& face, int points) {
 }
 
 void FileList::clearPreviews() {
-    for (auto& item : previews_) {
-        if (item.second) {
-            DeleteObject(item.second);
-        }
-    }
-    previews_.clear();
+    if (hwnd_) KillTimer(hwnd_, 1);
+    previews_.reset();
 }
 
 void FileList::setColumnRatios(const int ratios[4]) {
@@ -935,7 +785,7 @@ void FileList::clampScroll() {
 
 void FileList::scrollToRow(int row) {
     const int step = detailsMode() ? rowHeightPixels() : cellHeightPixels();
-    scrollY_ = std::max(0, row) * step;
+    scrollY_ = static_cast<int>(std::min<long long>(contentHeight_, static_cast<long long>(std::max(0, row)) * step));
     clampScroll();
     invalidate();
 }
@@ -1153,6 +1003,7 @@ void FileList::setDropTargetRow(int viewRow) {
 }
 
 void FileList::beginRename(int allIndex) {
+    if (const FileEntry* entry = entryAt(allIndex); entry && !entry->recycleId.empty()) return;
     const int row = viewRowOf(allIndex);
     if (row < 0) {
         return;
@@ -1332,6 +1183,7 @@ void FileList::paint(HDC target) {
         return;
     }
 
+    previews_.beginFrame();
     HDC dc = CreateCompatibleDC(target);
     HBITMAP bitmap = CreateCompatibleBitmap(target, width, height);
     HGDIOBJ oldBitmap = SelectObject(dc, bitmap);
@@ -1467,6 +1319,7 @@ void FileList::paint(HDC target) {
     SelectObject(dc, oldBitmap);
     DeleteObject(bitmap);
     DeleteDC(dc);
+    if (previews_.pending()) SetTimer(hwnd_, 1, 50, nullptr);
 }
 
 void FileList::drawIcon(HDC dc, const FileEntry& entry, int x, int y) {
@@ -1511,53 +1364,10 @@ void FileList::drawIcon(HDC dc, const FileEntry& entry, int x, int y) {
     }
 }
 
-HBITMAP FileList::previewFor(const FileEntry& entry, int size) {
-    if (entry.path.empty() || !entry.inner.empty() || entry.directory || entry.archive) {
-        return nullptr;
-    }
-    const std::wstring key = entry.path + L"|" + std::to_wstring(size);
-    const auto found = previews_.find(key);
-    if (found != previews_.end()) {
-        return found->second;
-    }
-    HBITMAP source = nullptr;
-    IShellItemImageFactory* factory = nullptr;
-    if (SUCCEEDED(SHCreateItemFromParsingName(entry.path.c_str(), nullptr,
-                                              IID_PPV_ARGS(&factory))) &&
-        factory) {
-        // Ask for more than the display box so the shell supplies enough detail;
-        // the result is resampled down below.
-        const int requested = std::min(512, std::max(48, size * 2));
-        SIZE box{requested, requested};
-        if (FAILED(factory->GetImage(box, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK,
-                                     &source)) ||
-            !source) {
-            factory->GetImage(box, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, &source);
-        }
-        factory->Release();
-    }
-    if (!source) {
-        previews_.emplace(key, nullptr);
-        return nullptr;
-    }
-
-    RawBitmap raw;
-    if (!ReadRawBitmap(source, raw)) {
-        DeleteObject(source);
-        previews_.emplace(key, nullptr);
-        return nullptr;
-    }
-    DeleteObject(source);
-
-    // Preserve the source aspect ratio inside the square slot instead of
-    // stretching it.
-    const double scale = std::min(static_cast<double>(size) / raw.width,
-                                  static_cast<double>(size) / raw.height);
-    const int width = std::max(1, static_cast<int>(std::lround(raw.width * scale)));
-    const int height = std::max(1, static_cast<int>(std::lround(raw.height * scale)));
-    HBITMAP bitmap = ScaleBitmap(raw, width, height);
-    previews_.emplace(key, bitmap);
-    return bitmap;
+HBITMAP FileList::previewFor(const FileEntry& entry, int index, int size) {
+    if (!entry.recycleId.empty() || !entry.inner.empty() || entry.directory || entry.archive ||
+        !PreviewCache::supports(entry.path)) return nullptr;
+    return previews_.get(index, entry.path, size);
 }
 
 void FileList::drawPreview(HDC dc, HBITMAP bitmap, int x, int y, int size) {
@@ -1612,12 +1422,7 @@ void FileList::drawRow(HDC dc, int viewRow, int y, int width) {
 
     const int iconX = theme::Scale(12, dpi_);
     const int iconY = y + (rowHeight - iconSizePixels()) / 2;
-    HBITMAP preview = previewFor(entry, iconSizePixels());
-    if (preview) {
-        drawPreview(dc, preview, iconX, iconY, iconSizePixels());
-    } else {
-        drawIcon(dc, entry, iconX, iconY);
-    }
+    drawIcon(dc, entry, iconX, iconY);
 
     const int textTop = y + theme::Scale(1, dpi_);
     const int textHeight = rowHeight - theme::Scale(2, dpi_);
@@ -1630,12 +1435,12 @@ void FileList::drawRow(HDC dc, int viewRow, int y, int width) {
     DrawTextW(dc, entry.name.c_str(), -1, &nameRect,
               DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-    if (!entry.directory) {
+    if (!entry.directory || entry.folderSizeKnown || folderSizePending(entry)) {
         RECT sizeRect = columnRect(1, textTop, textHeight);
         sizeRect.left += theme::Scale(10, dpi_);
         sizeRect.right -= theme::Scale(14, dpi_);
         SetTextColor(dc, theme::kTextDim);
-        const std::wstring size = FormatBytes(entry.size);
+        const std::wstring size = sizeText(entry);
         DrawTextW(dc, size.c_str(), -1, &sizeRect,
                   DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS | DT_NOPREFIX);
     }
@@ -1679,7 +1484,7 @@ void FileList::drawTile(HDC dc, int viewRow, const RECT& cell, bool selected, bo
     if (viewMode_ == ViewMode::OneColumn || viewMode_ == ViewMode::TwoColumns) {
         const int iconX = cell.left + pad;
         const int iconY = cell.top + (static_cast<int>(cell.bottom - cell.top) - icon) / 2;
-        HBITMAP preview = previewFor(entry, icon);
+        HBITMAP preview = previewFor(entry, all, icon);
         if (preview) {
             drawPreview(dc, preview, iconX, iconY, icon);
         } else {
@@ -1692,8 +1497,8 @@ void FileList::drawTile(HDC dc, int viewRow, const RECT& cell, bool selected, bo
         DrawTextW(dc, entry.name.c_str(), -1, &nameRect,
                   DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
         const std::wstring detail =
-            entry.directory ? FileTypeName(entry.name, true)
-                            : FormatBytes(entry.size) + L"  \u00B7  " +
+            entry.directory && !entry.folderSizeKnown && !folderSizePending(entry) ? FileTypeName(entry.name, true)
+                            : sizeText(entry) + L"  \u00B7  " +
                                   FormatFileTime(entry.modified);
         RECT detailRect{nameLeft, nameRect.bottom, cell.right - pad,
                         nameRect.bottom + detailLine};
@@ -1703,7 +1508,7 @@ void FileList::drawTile(HDC dc, int viewRow, const RECT& cell, bool selected, bo
     } else {
         const int iconX = cell.left + (static_cast<int>(cell.right - cell.left) - icon) / 2;
         const int iconY = cell.top + pad;
-        HBITMAP preview = previewFor(entry, icon);
+        HBITMAP preview = previewFor(entry, all, icon);
         if (preview) {
             drawPreview(dc, preview, iconX, iconY, icon);
         } else {
@@ -1715,7 +1520,8 @@ void FileList::drawTile(HDC dc, int viewRow, const RECT& cell, bool selected, bo
         DrawTextW(dc, entry.name.c_str(), -1, &nameRect,
                   DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
         const std::wstring detail =
-            entry.directory ? L"Folder" : FormatBytes(entry.size);
+            entry.directory && !entry.folderSizeKnown && !folderSizePending(entry) ? L"Folder" :
+                sizeText(entry);
         RECT detailRect{cell.left + pad, nameRect.bottom, cell.right - pad,
                         nameRect.bottom + detailLine};
         SetTextColor(dc, theme::kTextDim);
@@ -1768,6 +1574,16 @@ LRESULT CALLBACK FileList::WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARA
 
 LRESULT FileList::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
     switch (message) {
+    case WM_PRINTCLIENT:
+        paint(reinterpret_cast<HDC>(wParam));
+        return 0;
+    case WM_TIMER:
+        if (wParam == 1) {
+            if (previews_.collect()) invalidate();
+            if (!previews_.pending()) KillTimer(hwnd_, 1);
+            return 0;
+        }
+        break;
     case WM_PAINT: {
         PAINTSTRUCT ps{};
         HDC dc = BeginPaint(hwnd_, &ps);
@@ -2171,9 +1987,12 @@ LRESULT FileList::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 typeBuffer_.clear();
             }
             typeTick_ = now;
-            typeBuffer_.push_back(c);
+            const bool repeated = typeBuffer_.size() == 1 &&
+                                  towlower(typeBuffer_.front()) == towlower(c);
+            if (!repeated) typeBuffer_.push_back(c);
             const std::wstring lower = ToLower(typeBuffer_);
-            int start = focusRow_ >= 0 ? focusRow_ : 0;
+            // Single letters cycle from the next row; longer prefixes refine the current match.
+            const int start = focusRow_ >= 0 ? focusRow_ + (lower.size() == 1 ? 1 : 0) : 0;
             for (size_t pass = 0; pass < 2; ++pass) {
                 const int begin = pass == 0 ? start : 0;
                 const int end = pass == 0 ? static_cast<int>(view_.size()) : start;
@@ -2188,6 +2007,7 @@ LRESULT FileList::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         break;
     }
     case WM_NCDESTROY:
+        clearPreviews();
         if (dropTarget_) {
             RevokeDragDrop(hwnd_);
             dropTarget_->Release();

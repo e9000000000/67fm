@@ -12,6 +12,7 @@
 #include "crashlog.h"
 #include "headless.h"
 #include "ipc.h"
+#include "ntfshelper.h"
 #include "util.h"
 
 namespace {
@@ -59,6 +60,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             arguments.emplace_back(argv[i]);
         }
         LocalFree(argv);
+    }
+    if (!arguments.empty() && arguments[0] == L"--ntfs-helper") {
+        if (arguments.size() != 3) return 1;
+        wchar_t* end = nullptr;
+        const unsigned long long pid = wcstoull(arguments[2].c_str(), &end, 10);
+        if (!end || *end || !pid || pid > MAXDWORD) return 1;
+        return RunNtfsHelper(arguments[1], static_cast<DWORD>(pid));
     }
     const LaunchOptions options = ParseOptions(arguments);
 

@@ -5,6 +5,8 @@
 
 struct Settings {
     bool showHidden = false;
+    bool calculateFolderSizes = false;
+    bool fastNtfsSizes = false;
     int sortColumn = 0;
     bool sortAscending = true;
     int viewMode = 0;

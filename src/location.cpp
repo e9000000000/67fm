@@ -17,6 +17,13 @@ std::wstring NormalizeInner(std::wstring inner) {
     return inner;
 }
 
+Location Location::RecycleBin() {
+    Location location;
+    location.recycleBin = true;
+    location.fsPath = L"shell:RecycleBinFolder";
+    return location;
+}
+
 Location Location::FileSystem(std::wstring path) {
     Location location;
     location.archive = false;
@@ -43,6 +50,7 @@ std::wstring Location::ToString() const {
 }
 
 std::wstring Location::DisplayName() const {
+    if (recycleBin) return L"Recycle Bin";
     if (!archive) {
         const std::wstring name = FileNameOf(fsPath);
         if (!name.empty()) {
@@ -57,6 +65,7 @@ std::wstring Location::DisplayName() const {
 }
 
 std::wstring Location::Join(const std::wstring& name) const {
+    if (recycleBin) return ToString();
     if (!archive) {
         return JoinPath(fsPath, name);
     }
@@ -67,6 +76,7 @@ std::wstring Location::Join(const std::wstring& name) const {
 }
 
 std::wstring Location::ParentPath() const {
+    if (recycleBin) return {};
     if (!archive) {
         const std::wstring parent = ParentDirectory(fsPath);
         return PathsEqual(parent, fsPath) ? std::wstring() : parent;
@@ -80,6 +90,7 @@ std::wstring Location::ParentPath() const {
 }
 
 bool Location::Up(Location& out) const {
+    if (recycleBin) return false;
     if (!archive) {
         const std::wstring parent = ParentDirectory(fsPath);
         if (PathsEqual(parent, fsPath)) {
@@ -98,6 +109,8 @@ bool Location::Up(Location& out) const {
 }
 
 bool Location::Equals(const Location& other) const {
+    if (recycleBin != other.recycleBin) return false;
+    if (recycleBin) return true;
     if (archive != other.archive) {
         return false;
     }
@@ -117,6 +130,12 @@ bool ParseLocation(const std::wstring& text, Location& out, std::wstring& error)
         return false;
     }
 
+    if (_wcsicmp(clean.c_str(), L"shell:RecycleBinFolder") == 0 ||
+        _wcsicmp(clean.c_str(), L"::{645FF040-5081-101B-9F08-00AA002F954E}") == 0) {
+        out = Location::RecycleBin();
+        error.clear();
+        return true;
+    }
     std::wstring expanded(32768, L'\0');
     const DWORD expandedLength = ExpandEnvironmentStringsW(clean.c_str(), expanded.data(),
                                                           static_cast<DWORD>(expanded.size()));

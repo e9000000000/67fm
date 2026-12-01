@@ -20,6 +20,7 @@ enum : unsigned int {
     kCmdOpenExplorer,
     kCmdOpenTerminal,
     kCmdGoToFile,
+    kCmdRestoreRecycled,
     kCmdCut,
     kCmdCopy,
     kCmdPaste,
@@ -33,6 +34,8 @@ enum : unsigned int {
     kCmdProperties,
 
     kCmdShowHidden,
+    kCmdFolderSizes,
+    kCmdFastNtfsSizes,
     kCmdSortName,
     kCmdSortSize,
     kCmdSortDate,
@@ -43,6 +46,7 @@ enum : unsigned int {
     kCmdExtract,
     kCmdExtractAll,
 
+    kCmdRecycleBin,
     kCmdDesktop,
     kCmdDocuments,
     kCmdDownloads,

@@ -1,7 +1,7 @@
 # Testing
 
-All automated checks are headless. `--selftest` creates no window, no message
-box, and no visible UI.
+All automated checks are headless. `--selftest` creates no visible window or message
+box. Control tests use a hidden parent window.
 
 ```powershell
 .\build.bat
@@ -28,8 +28,10 @@ the summary is not `failed=0`.
   folders, single extraction, extract-all, search, content verification, entry
   count.
 - Invalid path handling.
+- Type-ahead: repeated letters cycle case-insensitively and wrap to the top;
+  different letters refine the prefix, and no match preserves selection.
 
-Expected summary: `summary passed=41 failed=0`.
+Expected summary: `summary passed=66 failed=0`.
 
 ## Manual (only when needed)
 
@@ -40,7 +42,7 @@ Do not use GUI automation in automated runs. For a release smoke test:
 - Toggle the filter between This folder and Subfolders.
 - Cycle Details → One column → Two columns → icon views with Ctrl+wheel.
 - Open View → List Font / Interface Font and change face/size.
-- Confirm icon views show image/file previews.
+- Confirm icon views load image and video previews asynchronously; other files use native icons.
 - Check landscape/portrait images are aspect-fitted (not stretched) and that a
   PNG with transparency blends into the row background without halos or blocks.
 - Drag details column separators and confirm widths persist after restart.
@@ -64,3 +66,113 @@ Do not use GUI automation in automated runs. For a release smoke test:
 - Restart and confirm tabs/scroll/sort/window placement restore.
 - Launch a second copy with a path and confirm it opens as a tab.
 - Check 125/150/200% DPI.
+
+Folder sizes: View > Calculate Folder Sizes is off by default and saved in settings.
+Two workers with below-normal CPU priority scan the active filesystem tab using directory
+metadata only, with normal I/O priority. Subdirectories are shared between workers,
+including when scanning one large folder. Hidden/system files count; reparse points
+are not followed. Pending sizes show animated dots, updated four times per second
+only while the scan is active. Sizes
+are logical bytes (hard links count per name), not allocated disk space. A >= marker
+means some entries could not be counted. Totals describe the current scan;
+returning to a tab or pressing Refresh starts a fresh scan. No totals are saved to disk. ZIP folders and recursive search results are not scanned.
+There is no polling of filesystem changes or scanning of inactive tabs. Navigating,
+disabling the setting, and starting recursive search cancel obsolete work. An OS
+request already in progress can still take time on a slow or disconnected drive.
+
+Headless checks cover nested/hidden totals, empty folders, unavailable folders,
+cancellation, replacement of a worker job, default-off and saved settings.
+Manual smoke: enable the option, sort by Size, switch tabs during a scan, refresh,
+and disable it. Confirm selection and inline rename remain usable during updates.
+
+Folder-size throughput check (2026-11-24): local synthetic tree, 512 directories
+and 8,192 one-byte files; six alternating runs, filesystem cache warm. A standalone
+harness reproduced the previous serial background-I/O scan and compared the new
+worker queue, verifying identical byte totals. Median for eight top-level folders:
+30.2 ms before, 20.6 ms after (1.47x); one top-level folder: 29.8 ms before, 17.7 ms
+after (1.69x). This is a metadata-cache benchmark, not a cold-disk or network-drive
+guarantee. Disk contention and filesystem layout can change the gain.
+
+
+Fast NTFS mode: View > Fast NTFS Folder Sizes (Administrator) enables folder sizes
+and requests UAC approval for a read-only scanner. The normal file-manager window
+stays unelevated. The helper is another process of the same EXE; there is no service,
+installer, or extra binary. One approval lasts while the helper remains connected.
+Canceling UAC or encountering unsupported storage reports an error; it does not
+silently substitute old totals. Network shares and mounted-folder volumes are not
+supported by this mode; use the ordinary folder-size option for those locations.
+
+Each request reads the volume's current MFT, even for a small folder. This option is
+intended for large trees; the ordinary directory scanner can be cheaper for small
+folders. No file-table index or calculated totals persist between requests. Hard
+links count once per non-DOS name, and junctions/symlinks are excluded with partial
+totals marked >=. Unlike the ordinary scan, the elevated scan can count entries
+whose ACLs prevent normal enumeration. Concurrent filesystem changes can make any
+live scan inconsistent; these results are not an atomic filesystem snapshot.
+
+Manual elevated validation (2026-11-24), performed separately from --selftest:
+- On C:\Users\e, a fresh scan of the 3,491,233,792-byte MFT (3,409,408 records,
+  19 extents) took 3.703 s using four queued 8 MiB reads on the local Phison NVMe.
+  This excludes the UAC interaction. The initial serial-read prototype took 8.797 s.
+  The one-second target has not been met. The earlier directory-walk benchmark
+  was still incomplete after roughly a minute and was stopped.
+- A controlled fixture with resident data, a 1 MiB file, and hard links in the
+  same and different folders returned exact expected logical byte totals.
+- Resizing the resident file immediately before a second scan changed both hard
+  link totals correctly (123 -> 321 bytes), without an explicit volume flush.
+- Canceling a live scan returned in 0.328 s; another request then succeeded through
+  the same helper. Parent and helper processes exited after the test.
+- Headless tests cover record fixups, malformed attributes, 64-bit nonresident
+  sizes, DOS aliases, ancestry, hard links, extension records, reparse points,
+  stale file references, cancellation, and rejection of invalid helper arguments.
+
+The test harness and measured logs are under build/ntfs-client-test.* in this
+workspace. It is a manual UAC test, not part of the automated self-test runner.
+
+
+Recycle Bin: Ctrl+G > Recycle Bin opens the Windows Shell namespace inside a tab.
+Select one or more entries and use right-click > Restore (also in the File menu).
+Windows restores their original locations and handles conflict/confirmation UI.
+F5 and returning to the tab refresh its contents; Ctrl+F filters the current bin,
+even when the recursive-search toggle is on. The address is shell:RecycleBinFolder
+and survives session restore. Rename, delete, paste, drag-out, and browser drops
+are disabled in this location. Double-click does not open the private recycled file.
+
+Headless checks cover virtual location parsing/navigation, session round trips,
+and rejection of ordinary files by the restore function. A separate controlled
+integration check on 2026-11-29 recycled and batch-restored two identically named
+Unicode files from different parent directories and one nonempty directory. All
+three restored to the correct paths with their contents intact, disappeared from
+the bin, and the test fixture was cleaned up. Existing recycled items were untouched.
+
+
+Folder scroll memory: leaving a folder records its first visible row by location.
+Reopening it through Back/Forward, Up, the address bar, or a new tab restores that
+row. Positions for closed tabs/folders persist in session.json across restarts,
+including after closing all tabs. Existing open tabs keep their own positions.
+Filtered/search-result lists do not replace the ordinary folder's saved position.
+Explicit file reveals (Go to File, opening a file path) still scroll to the file.
+If the folder shrinks, the position is clamped to its new scroll range.
+
+Headless checks cover path-key normalization, persisted positions without open
+tabs, migration of older sessions, and a hidden file-list control whose restored
+scroll survives an unchanged filter. Manual smoke: scroll folder A, enter B,
+return with Back/Up, reopen A in a new tab, then restart and reopen A.
+
+## Thumbnail responsiveness
+
+Headless regression checks simulate a 250 ms shell provider and verify that
+navigation/reset and destruction return without waiting, stale folder results
+are discarded, and failures are cached until navigation. Extension checks allow common image and video formats while keeping
+`.mts`/`.ts` TypeScript and PDF files out of thumbnail handlers. A hidden 1,000-entry
+mixed image/source list measures set/sort/first paint; this excludes disk listing
+and image decoding. The benchmark is logged without a timing assertion, since
+shared-machine load varies.
+
+Manual smoke: open the reported `match-3-4/tests/unit` directory in Details and
+icon modes, then a directory of 1,000 images and videos. Scroll and switch folders while
+previews load. Source files should not start video thumbnail providers; actual
+images and videos may still use COM Surrogate, but decoding stays off the UI thread.
+
+Measured on this machine (2026-12-01, release build): 1,000 mixed entries
+set/sort/first paint took 7.19 ms; 65 checks passed. EXE size: 807,936 bytes.

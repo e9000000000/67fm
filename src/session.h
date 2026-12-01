@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <string>
+#include <map>
 #include <vector>
 
 struct TabSession {
@@ -14,11 +15,14 @@ struct TabSession {
 
 struct SessionState {
     std::vector<TabSession> tabs;
+    std::map<std::wstring, int> folderScrollRows;
     int active = -1;
     RECT window{};
     bool hasWindow = false;
     bool maximized = false;
 };
+
+std::wstring FolderScrollKey(std::wstring path);
 
 bool LoadSession(SessionState& session);
 bool SaveSession(const SessionState& session);

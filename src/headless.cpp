@@ -4,6 +4,7 @@
 #include <objidl.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cwchar>
 #include <iterator>
 #include <string>
@@ -12,11 +13,17 @@
 #include "download.h"
 #include "dragout.h"
 #include "fs.h"
+#include "filelist.h"
 #include "ipc.h"
 #include "json.h"
 #include "location.h"
 #include "miniz.h"
 #include "settings.h"
+#include "foldersize.h"
+#include "recyclebin.h"
+#include "ntfssize.h"
+#include "ntfshelper.h"
+#include <cstring>
 #include "session.h"
 #include "util.h"
 #include "zip.h"
@@ -125,6 +132,258 @@ int RunSelfTest(const std::wstring& logPath) {
 
     log.result(L"utf8 round trip", Utf8ToWide(WideToUtf8(L"h\u00e9llo \U0001F600")) ==
                                       L"h\u00e9llo \U0001F600");
+    log.result(L"NTFS resident metadata and DOS alias", [] {
+        std::vector<unsigned char> bytes(1024);
+        const auto put = [&](size_t offset, auto value) { memcpy(bytes.data() + offset, &value, sizeof(value)); };
+        memcpy(bytes.data(), "FILE", 4);
+        put(4, uint16_t{48}); put(6, uint16_t{3}); put(16, uint16_t{7});
+        put(20, uint16_t{56}); put(22, uint16_t{1});
+        put(48, uint16_t{0x1234}); put(50, uint16_t{0}); put(52, uint16_t{0});
+        size_t offset = 56;
+        for (int nameSpace : {1, 2}) {
+            put(offset, uint32_t{0x30}); put(offset + 4, uint32_t{96});
+            put(offset + 16, uint32_t{68}); put(offset + 20, uint16_t{24});
+            put(offset + 24, uint64_t{0x0001000000000010ULL});
+            bytes[offset + 24 + 64] = 1; bytes[offset + 24 + 65] = static_cast<unsigned char>(nameSpace);
+            put(offset + 24 + 66, uint16_t{0x0416});
+            offset += 96;
+        }
+        put(offset, uint32_t{0x80}); put(offset + 4, uint32_t{32});
+        put(offset + 16, uint32_t{3}); put(offset + 20, uint16_t{24});
+        offset += 32;
+        put(offset, uint32_t{0xFFFFFFFF}); put(24, static_cast<uint32_t>(offset + 4));
+        put(510, uint16_t{0x1234}); put(1022, uint16_t{0x1234});
+        ntfs::Record record; std::vector<ntfs::Link> links;
+        const auto original = bytes;
+        if (!ntfs::DecodeRecord(bytes, record, links) || record.bytes != 3 ||
+            record.parent != 0x0001000000000010ULL || record.extra != ntfs::kNoLink || record.sequence != 7) return false;
+        bytes = original;
+        bytes[510] = 0;
+        if (ntfs::DecodeRecord(bytes, record, links)) return false;
+        bytes = original;
+        put(60, uint32_t{0});
+        return !ntfs::DecodeRecord(bytes, record, links);
+    }());
+    log.result(L"NTFS nonresident size and malformed bounds", [] {
+        std::vector<unsigned char> bytes(1024);
+        const auto put = [&](size_t offset, auto value) { memcpy(bytes.data() + offset, &value, sizeof(value)); };
+        memcpy(bytes.data(), "FILE", 4);
+        put(4, uint16_t{48}); put(6, uint16_t{3}); put(16, uint16_t{1});
+        put(20, uint16_t{56}); put(22, uint16_t{1}); put(24, uint32_t{124});
+        put(48, uint16_t{0x1234}); put(510, uint16_t{0x1234}); put(1022, uint16_t{0x1234});
+        put(56, uint32_t{0x80}); put(60, uint32_t{64}); bytes[64] = 1;
+        put(104, uint64_t{0x100000123ULL}); put(120, uint32_t{0xFFFFFFFF});
+        ntfs::Record record; std::vector<ntfs::Link> links;
+        const auto original = bytes;
+        if (!ntfs::DecodeRecord(bytes, record, links) || record.bytes != 0x100000123ULL) return false;
+        bytes = original; put(60, uint32_t{0xFFFFFFF8});
+        return !ntfs::DecodeRecord(bytes, record, links);
+    }());
+    log.result(L"NTFS ancestry hard links extensions and reparse points", [] {
+        const auto ref = [](uint64_t index) { return index | (1ULL << 48); };
+        std::vector<ntfs::Record> records(32);
+        for (int i : {5, 16, 17, 18, 19, 20, 21, 22, 23}) {
+            records[i].sequence = 1; records[i].flags = ntfs::kLive;
+        }
+        for (int i : {5, 16, 17, 18, 22}) records[i].flags |= ntfs::kDirectory;
+        records[5].parent = ref(5);
+        records[16].parent = ref(5); records[17].parent = ref(5);
+        records[18].parent = ref(16);
+        records[19].parent = ref(18); records[19].bytes = 7; records[19].flags |= ntfs::kHasSize;
+        std::vector<ntfs::Link> links{{ref(17), ntfs::kNoLink}, {ref(18), 0}};
+        records[19].extra = 1;
+        records[20].parent = ref(16);
+        records[21].base = ref(20); records[21].bytes = 11; records[21].flags |= ntfs::kHasSize;
+        records[22].parent = ref(16); records[22].flags |= ntfs::kReparse;
+        records[23].parent = ref(22); records[23].bytes = 1000; records[23].flags |= ntfs::kHasSize;
+        std::vector<NtfsFolderSize> sizes(2);
+        std::atomic<bool> cancel{false};
+        if (!ntfs::SumRecords(records, links, {ref(16), ref(17)}, cancel, sizes) ||
+            sizes[0].bytes != 25 || !sizes[0].partial || sizes[1].bytes != 7 || sizes[1].partial) return false;
+        cancel.store(true);
+        return !ntfs::SumRecords(records, links, {ref(16), ref(17)}, cancel, sizes);
+    }());
+    log.result(L"NTFS rejects stale parent references", [] {
+        std::vector<ntfs::Record> records(32);
+        records[16].sequence = 2; records[16].flags = ntfs::kLive | ntfs::kDirectory;
+        records[17].sequence = 1; records[17].flags = ntfs::kLive | ntfs::kHasSize;
+        records[17].parent = (1ULL << 48) | 16; records[17].bytes = 100;
+        std::vector<ntfs::Link> links;
+        std::vector<NtfsFolderSize> sizes(1);
+        std::atomic<bool> cancel{false};
+        return ntfs::SumRecords(records, links, {(2ULL << 48) | 16}, cancel, sizes) &&
+               sizes[0].bytes == 0 && sizes[0].partial;
+    }());
+    log.result(L"NTFS helper rejects invalid connection", RunNtfsHelper(L"not-a-pipe", 0) != 0);
+    log.result(L"NTFS acceleration disabled by default", !Settings{}.fastNtfsSizes);
+    log.result(L"recycle bin location", [] {
+        const Location bin = Location::RecycleBin();
+        return bin.Valid() && bin.recycleBin && !bin.archive && bin.DisplayName() == L"Recycle Bin" &&
+               bin.ToString() == L"shell:RecycleBinFolder" && !bin.Equals(Location::FileSystem(bin.fsPath));
+    }());
+    log.result(L"recycle bin parsing and root navigation", [] {
+        Location bin, alias, parent;
+        std::wstring error;
+        return ParseLocation(L"  \"SHELL:RecycleBinFolder\"  ", bin, error) &&
+               ParseLocation(L"::{645FF040-5081-101B-9F08-00AA002F954E}", alias, error) &&
+               bin.recycleBin && bin.Equals(alias) && !bin.Up(parent) && bin.ParentPath().empty();
+    }());
+    log.result(L"recycle bin restore rejects ordinary files", [] {
+        FileEntry entry; entry.name = L"ordinary.txt";
+        std::wstring error;
+        return !RestoreRecycleItems(nullptr, {entry}, error) && error.find(entry.name) != std::wstring::npos;
+    }());
+    log.result(L"folder scroll path keys", [] {
+        return FolderScrollKey(L"C:/Work/Folder/") == FolderScrollKey(LR"(c:\work\folder)") &&
+               FolderScrollKey(LR"(C:\)") == LR"(c:\)" &&
+               FolderScrollKey(LR"(C:\a.zip\one)") != FolderScrollKey(LR"(C:\a.zip\two)");
+    }());
+    log.result(L"scroll survives unchanged filter and folder reload", [] {
+        if (FAILED(OleInitialize(nullptr))) return false;
+        HWND host = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 800, 300,
+                                    nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        bool ok = false;
+        {
+            FileList list;
+            if (host && list.create(host, GetModuleHandleW(nullptr))) {
+                list.layout(0, 0, 800, 300);
+                std::vector<FileEntry> entries(500);
+                for (size_t i = 0; i < entries.size(); ++i) entries[i].name = std::to_wstring(i);
+                list.setEntries(entries);
+                list.scrollToRow(120);
+                list.setFilter(L"");
+                ok = list.firstVisibleRow() == 120 && !IsWindowVisible(host);
+                list.setEntries({});
+                list.setEntries(entries);
+                list.scrollToRow(120);
+                list.setFilter(L"");
+                ok = ok && list.firstVisibleRow() == 120;
+                list.setFilter(L"no matching names");
+                ok = ok && list.firstVisibleRow() == 0 && list.hasFilter();
+                RevokeDragDrop(list.hwnd());
+            }
+            if (host) DestroyWindow(host);
+        }
+        OleUninitialize();
+        return ok;
+    }());
+    log.result(L"type-ahead cycles letters, wraps, and refines prefixes", [] {
+        if (FAILED(OleInitialize(nullptr))) return false;
+        HWND host = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 800, 300,
+                                    nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        bool ok = false;
+        {
+            FileList list;
+            if (host && list.create(host, GetModuleHandleW(nullptr))) {
+                list.layout(0, 0, 800, 300);
+                std::vector<FileEntry> entries(4);
+                entries[0].name = L"apple";
+                entries[1].name = L"apricot";
+                entries[2].name = L"azure";
+                entries[3].name = L"banana";
+                list.setEntries(std::move(entries));
+                const auto press = [&](wchar_t key, int expected) {
+                    SendMessageW(list.hwnd(), WM_CHAR, key, 0);
+                    return list.focusedIndex() == expected && list.selectedCount() == 1;
+                };
+                ok = press(L'a', 0) && press(L'a', 1) && press(L'A', 2) &&
+                     press(L'a', 0) && press(L'p', 0) && press(L'r', 1) &&
+                     press(L'z', 1) && !IsWindowVisible(host);
+            }
+            if (host) DestroyWindow(host);
+        }
+        OleUninitialize();
+        return ok;
+    }());
+    log.result(L"image and video previews exclude TypeScript video ambiguity",
+               !PreviewCache::supports(L"board.test.mts") &&
+               !PreviewCache::supports(L"source.ts") &&
+               !PreviewCache::supports(L"document.pdf") &&
+               PreviewCache::supports(L"picture.PNG") &&
+               PreviewCache::supports(L"clip.MP4") &&
+               PreviewCache::supports(L"clip.mkv") &&
+               PreviewCache::supports(L"clip.mov") &&
+               PreviewCache::supports(L"clip.webm") &&
+               PreviewCache::supports(L"clip.m2ts"));
+    log.result(L"slow previews do not block navigation or destruction; stale results discarded", [] {
+        auto calls = std::make_shared<std::atomic<int>>(0);
+        auto loader = [calls](const std::wstring& path, int) {
+            ++*calls;
+            Sleep(250); // Simulate a slow shell extension, without invoking one.
+            return CreateBitmap(path == L"old" ? 1 : 2, 1, 1, 32, nullptr);
+        };
+        auto cache = std::make_unique<PreviewCache>(loader);
+        cache->get(0, L"old", 48);
+        ULONGLONG deadline = GetTickCount64() + 3000;
+        while (*calls == 0 && GetTickCount64() < deadline) Sleep(1);
+        if (*calls != 1) return false;
+        ULONGLONG start = GetTickCount64();
+        cache->reset();
+        cache->get(0, L"new", 48);
+        bool ok = GetTickCount64() - start < 100;
+        while (cache->pending() && GetTickCount64() < deadline) {
+            cache->collect();
+            Sleep(1);
+        }
+        BITMAP info{};
+        HBITMAP bitmap = cache->get(0, L"new", 48);
+        ok = ok && bitmap && GetObjectW(bitmap, sizeof(info), &info) && info.bmWidth == 2;
+        cache->reset();
+        cache->get(1, L"new", 48);
+        while (*calls < 3 && GetTickCount64() < deadline) Sleep(1);
+        start = GetTickCount64();
+        cache.reset();
+        return ok && *calls == 3 && GetTickCount64() - start < 100;
+    }());
+    log.result(L"failed previews are cached until navigation", [] {
+        PreviewCache cache([](const std::wstring&, int) -> HBITMAP { return nullptr; });
+        cache.get(0, L"missing", 48);
+        const ULONGLONG deadline = GetTickCount64() + 3000;
+        while (cache.pending() && GetTickCount64() < deadline) { cache.collect(); Sleep(1); }
+        if (cache.pending()) return false;
+        cache.get(0, L"missing", 48);
+        if (cache.pending()) return false;
+        cache.reset();
+        cache.get(0, L"missing", 48);
+        return cache.pending();
+    }());
+    log.result(L"1000 mixed entries open and paint headlessly", [&] {
+        if (FAILED(OleInitialize(nullptr))) return false;
+        HWND host = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1000, 700,
+                                    nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        bool ok = false;
+        {
+            FileList list;
+            if (host && list.create(host, GetModuleHandleW(nullptr))) {
+                list.layout(0, 0, 1000, 700);
+                std::vector<FileEntry> entries(1000);
+                for (size_t i = 0; i < entries.size(); ++i) {
+                    entries[i].name = std::to_wstring(i) + (i % 2 ? L".mts" : L".png");
+                    entries[i].path = L"C:\\67fm-test\\" + entries[i].name;
+                }
+                HDC screen = GetDC(nullptr);
+                HDC dc = CreateCompatibleDC(screen);
+                HBITMAP bitmap = CreateCompatibleBitmap(screen, 1000, 700);
+                HGDIOBJ old = SelectObject(dc, bitmap);
+                LARGE_INTEGER frequency{}, start{}, end{};
+                QueryPerformanceFrequency(&frequency);
+                QueryPerformanceCounter(&start);
+                list.setEntries(std::move(entries));
+                SendMessageW(list.hwnd(), WM_PRINTCLIENT, reinterpret_cast<WPARAM>(dc), PRF_CLIENT);
+                QueryPerformanceCounter(&end);
+                const double ms = 1000.0 * (end.QuadPart - start.QuadPart) / frequency.QuadPart;
+                log.text += "benchmark 1000 mixed entries set/sort/first paint ms=" + std::to_string(ms) + "\r\n";
+                ok = list.rowCount() == 1000 && !IsWindowVisible(host);
+                SelectObject(dc, old);
+                DeleteObject(bitmap);
+                DeleteDC(dc);
+                ReleaseDC(nullptr, screen);
+            }
+            if (host) DestroyWindow(host);
+        }
+        OleUninitialize();
+        return ok;
+    }());
     log.result(L"format bytes", FormatBytes(1536) == L"1.5 KB", FormatBytes(1536));
     const std::wstring sanitized = SanitizeFileName(L"a<b>:c?.png");
     log.result(L"sanitize filename",
@@ -176,6 +435,69 @@ int RunSelfTest(const std::wstring& logPath) {
         log.result(L"list hidden", ListDirectory(folder, true, hiddenEntries, error) &&
                                        hiddenEntries.size() == 5,
                    error + L" count=" + std::to_wstring(hiddenEntries.size()));
+
+        std::atomic<bool> sizeCancel{false};
+        unsigned long long folderBytes = 0;
+        bool partialSize = false;
+        log.result(L"folder size includes nested and hidden files",
+                   CalculateFolderSize(folder, sizeCancel, folderBytes, partialSize) &&
+                   folderBytes == 24 && !partialSize);
+        const std::wstring emptyFolder = JoinPath(root, L"empty");
+        EnsureDirectory(emptyFolder);
+        log.result(L"empty folder size",
+                   CalculateFolderSize(emptyFolder, sizeCancel, folderBytes, partialSize) &&
+                   folderBytes == 0 && !partialSize);
+        log.result(L"unavailable folder size is partial",
+                   CalculateFolderSize(JoinPath(root, L"missing"), sizeCancel, folderBytes, partialSize) &&
+                   partialSize);
+        sizeCancel.store(true);
+        log.result(L"folder size cancellation",
+                   !CalculateFolderSize(folder, sizeCancel, folderBytes, partialSize));
+        log.result(L"folder sizes disabled by default", !Settings{}.calculateFolderSizes);
+        log.result(L"folder size parallel totals", [&]() {
+            FolderSizes sizes;
+            FileEntry item;
+            item.directory = true;
+            item.path = folder;
+            FileEntry empty = item;
+            empty.path = emptyFolder;
+            sizes.start({item, empty});
+            unsigned long long total = 0;
+            size_t count = 0;
+            const ULONGLONG deadline = GetTickCount64() + 5000;
+            while (GetTickCount64() < deadline) {
+                bool busy = false;
+                for (const auto& result : sizes.take(busy)) {
+                    if (result.partial || result.index > 1 ||
+                        result.size != (result.index == 0 ? 24ULL : 0ULL)) return false;
+                    total += result.size;
+                    ++count;
+                }
+                if (!busy) return count == 2 && total == 24;
+                Sleep(1);
+            }
+            return false;
+        }());
+        log.result(L"folder size worker replacement", [&]() {
+            FolderSizes sizes;
+            FileEntry item;
+            item.directory = true;
+            item.path = folder;
+            sizes.start({item});
+            sizes.cancel();
+            item.path = emptyFolder;
+            sizes.start({item});
+            const ULONGLONG deadline = GetTickCount64() + 5000;
+            while (GetTickCount64() < deadline) {
+                bool busy = false;
+                auto results = sizes.take(busy);
+                if (!results.empty()) return results.size() == 1 && results[0].size == 0 &&
+                                             !results[0].partial && results[0].index == 0;
+                if (!busy) return false;
+                Sleep(1);
+            }
+            return false;
+        }());
 
         std::vector<FileEntry> searchResults;
         bool truncated = false;
@@ -255,12 +577,37 @@ int RunSelfTest(const std::wstring& logPath) {
             SessionState loaded;
             return LoadSessionFile(file, loaded) && loaded.tabs.size() == 1 &&
                    loaded.tabs[0].path == L"C:\\Windows" && loaded.tabs[0].scrollRow == 12 &&
-                   loaded.tabs[0].sortColumn == 2 && !loaded.tabs[0].sortAscending;
+                   loaded.tabs[0].sortColumn == 2 && !loaded.tabs[0].sortAscending &&
+                   loaded.folderScrollRows.at(FolderScrollKey(L"C:\\Windows")) == 12;
+        }());
+
+        log.result(L"recycle bin session round trip", [&]() {
+            SessionState session;
+            TabSession tab; tab.path = Location::RecycleBin().ToString();
+            session.tabs.push_back(tab); session.active = 0;
+            const std::wstring file = JoinPath(root, L"recycle-session.json");
+            SessionState loaded; Location location; std::wstring error;
+            return SaveSessionFile(file, session) && LoadSessionFile(file, loaded) && loaded.tabs.size() == 1 &&
+                   ParseLocation(loaded.tabs[0].path, location, error) && location.recycleBin;
+        }());
+
+        log.result(L"folder scroll history survives closed tabs", [&]() {
+            SessionState state;
+            state.folderScrollRows[FolderScrollKey(LR"(C:\previous)")] = 140;
+            state.folderScrollRows[FolderScrollKey(LR"(C:\archive.zip\inner)")] = 25;
+            state.folderScrollRows[FolderScrollKey(LR"(C:\at-top)")] = 0;
+            const std::wstring file = JoinPath(root, L"scroll-history.json");
+            if (!SaveSessionFile(file, state)) return false;
+            SessionState loaded;
+            LoadSessionFile(file, loaded); // False means no open tabs, not no history.
+            return loaded.tabs.empty() && loaded.folderScrollRows == state.folderScrollRows;
         }());
 
         log.result(L"settings round trip", [&]() {
             Settings settings;
             settings.showHidden = true;
+            settings.calculateFolderSizes = true;
+            settings.fastNtfsSizes = true;
             settings.sortColumn = 3;
             settings.sortAscending = false;
             settings.viewMode = 4;
@@ -277,7 +624,7 @@ int RunSelfTest(const std::wstring& logPath) {
             const std::wstring file = JoinPath(root, L"settings.json");
             if (!SaveSettingsFile(file, settings)) return false;
             Settings loaded;
-            return LoadSettingsFile(file, loaded) && loaded.showHidden &&
+            return LoadSettingsFile(file, loaded) && loaded.showHidden && loaded.calculateFolderSizes && loaded.fastNtfsSizes &&
                    loaded.sortColumn == 3 && !loaded.sortAscending &&
                    loaded.viewMode == 4 && loaded.listFontFace == L"Consolas" &&
                    loaded.listFontSize == 13 && loaded.uiFontFace == L"Segoe UI" &&

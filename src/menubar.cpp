@@ -214,6 +214,7 @@ void MenuBar::rebuildMenus() {
     go.items.push_back(MakeItem(kCmdHome, L"Home"));
     go.items.push_back(MakeSeparator());
     go.items.push_back(MakeItem(kCmdThisPc, L"This PC"));
+    go.items.push_back(MakeItem(kCmdRecycleBin, L"Recycle Bin"));
     menus_.push_back(std::move(go));
 
     MenuDef help;

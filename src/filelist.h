@@ -10,6 +10,8 @@
 #include <vector>
 
 #include "fs.h"
+#include "foldersize.h"
+#include "previews.h"
 
 struct IDropTarget;
 
@@ -58,9 +60,12 @@ public:
     HWND hwnd() const { return hwnd_; }
 
     void setEntries(std::vector<FileEntry> entries, bool preserveScroll = false);
+    void animateFolderSizes(bool active);
+    void updateFolderSizes(const std::vector<FolderSizeResult>& results);
     void clearEntries(const std::wstring& message);
     void setSort(int column, bool ascending);
     void setFilter(const std::wstring& filter);
+    bool hasFilter() const { return !filter_.empty(); }
     void setViewMode(ViewMode mode);
     ViewMode viewMode() const { return viewMode_; }
     void setFont(const std::wstring& face, int points);
@@ -135,11 +140,13 @@ private:
     void rebuildView(bool preserveScroll);
     void updateMetrics();
     void paint(HDC target);
+    bool folderSizePending(const FileEntry& entry) const;
+    std::wstring sizeText(const FileEntry& entry) const;
     void drawRow(HDC dc, int viewRow, int y, int width);
     void drawTile(HDC dc, int viewRow, const RECT& cell, bool selected, bool hover,
                   bool dropTarget);
     void drawIcon(HDC dc, const FileEntry& entry, int x, int y);
-    HBITMAP previewFor(const FileEntry& entry, int size);
+    HBITMAP previewFor(const FileEntry& entry, int index, int size);
     void drawPreview(HDC dc, HBITMAP bitmap, int x, int y, int size);
     void clearPreviews();
     void computeColumns(int width);
@@ -174,7 +181,7 @@ private:
     ViewMode viewMode_ = ViewMode::Details;
     int fontSize_ = 9;
     std::wstring fontFace_ = L"Segoe UI";
-    std::map<std::wstring, HBITMAP> previews_;
+    PreviewCache previews_;
 
     int focusRow_ = -1;
     int anchorRow_ = -1;
@@ -190,6 +197,7 @@ private:
     int scrollbarWidth_ = 0;
     int columnRatio_[4] = {480, 120, 230, 170};
 
+    bool calculatingFolderSizes_ = false;
     bool resizingColumns_ = false;
     int resizeColumn_ = -1;
     int resizeStartX_ = 0;

@@ -72,17 +72,24 @@ Zoom changes the view mode rather than scaling the details view:
 `Ctrl+wheel`, `Ctrl++`, `Ctrl+-`, and `Ctrl+0` move through those modes (reset
 returns to Details). Details keeps the sortable header; the other modes render a
 virtualized tile grid, with one or two tiles per row in the column modes and a
-computed number of icon tiles per row. Every view mode requests shell thumbnails
-(images, documents, videos where available) and falls back to the shell file-type
-icon, so every file has a visual.
+computed number of icon tiles per row. Details uses lightweight GDI icons, without
+calling shell providers. Other modes request thumbnails only for common image and video
+extensions; code and documents use GDI icons too. In particular, `.mts`
+TypeScript files must not invoke Windows' video thumbnail handler.
 
-Thumbnails are requested at twice the display slot with `BIGGERSIZEOK`; the shell
-returns an aspect-preserving bitmap that may be straight ARGB or premultiplied.
-`FileList` normalizes it to premultiplied BGRA, then resamples it with area
-averaging for shrinking and bilinear filtering for growing, and centers it inside
-the square slot. The fitted result is cached per path and display size, so
-non-square images are never stretched and transparent images blend cleanly with
-the row background.
+`PreviewCache` uses one lazy, below-normal-priority worker for shell extraction
+and bitmap resampling. Painting only reads cached bitmaps and queues visible
+media files; each frame drops queued requests for media files no longer visible. Folder,
+view-mode and font changes clear the cache and invalidate the request generation.
+A slow shell provider cannot block navigation or destruction: the worker owns
+shared state, never window pointers, and discards obsolete results on return.
+The UI polls results every 50 ms while requests are pending, stopping the timer
+when idle. The cache holds at most 512 results, including failures, with least
+recently used eviction.
+
+Thumbnails are requested at twice the display slot (capped at 512 pixels),
+normalized to premultiplied BGRA, resampled with area averaging when shrinking
+and bilinear filtering when growing, and centered without changing aspect ratio.
 
 Font face and point size are two settings, both edited through the native
 `ChooseFont` dialog: **List Font** (file names/details) and **Interface Font**
@@ -289,3 +296,51 @@ All colors and metrics live in `src/theme.h`. The active tab and list share
 `RGB(9,9,9)`; panels are `15,15,15`, borders `36,36,36`, text `216,216,216`,
 dim `146,146,146`, and the accent is `43,107,154`. Folder/archive icons use the
 muted folder/blue colors defined there.
+
+
+## Folder sizes
+
+`foldersize.*` owns two cancellable directory-enumeration workers. The UI polls
+completed results every 250 ms and animates pending sizes during the scan. Tab
+switches and Refresh request fresh results; no persistent size cache is used.
+
+Optional `ntfshelper.*` launches this same EXE with `--ntfs-helper` through UAC,
+before the normal single-instance/UI startup path. A local named pipe restricts
+access to the initiating user, administrators, and SYSTEM; both ends verify the
+peer process ID, and the helper verifies the parent's executable path. The only
+requests are scan and cancel. Responses contain names, totals, and errors, never
+raw disk bytes. The helper stays idle between requests and exits when the parent
+connection closes. It neither installs a service nor changes the main window's
+integrity level, preserving normal drag-and-drop behavior.
+
+`ntfssize.*` opens the volume with GENERIC_READ and $MFT with FILE_READ_ATTRIBUTES.
+It obtains file-table extents with FSCTL_GET_RETRIEVAL_POINTERS and reads them in
+four aligned 8 MiB buffers. NTFS 3.x record fixups and attribute bounds are checked;
+unnamed $DATA provides logical lengths, and $FILE_NAME provides parent references.
+Extension records are merged, DOS aliases excluded, and directory ancestry memoized
+for linear aggregation. Sequence numbers reject recycled record references. Reparse
+points are not traversed. Invalid/incomplete records cause partial totals or an
+error, rather than a falsely complete total. All disk handles are read-only; only
+the IPC pipe is writable. Scans discard the parsed file table after each request.
+
+The layout follows Microsoft's [MFT structures](https://learn.microsoft.com/en-us/windows/win32/devnotes/master-file-table)
+and [multisector fixups](https://learn.microsoft.com/en-us/windows/win32/devnotes/multi-sector-header).
+
+
+## Recycle Bin
+
+Recycle Bin is a virtual Location serialized as shell:RecycleBinFolder.
+`recyclebin.*` enumerates the shell's Recycle Bin folder and retains each child's
+PIDL with its FileEntry, so duplicate display names remain distinct. Restore builds
+a single IContextMenu for the selected PIDLs and invokes the shell's canonical
+`undelete` verb. It does not move $R files or edit $I metadata directly. Windows owns
+restore destinations and conflict prompts; the list is refreshed after invocation,
+including cancellation/partial completion. Filesystem commands, size scans and
+recursive search are not applied to this virtual location.
+
+
+Folder scroll positions are retained by normalized location string in session.json,
+alongside the existing per-tab positions. Navigation saves the outgoing folder
+before changing its location and restores the incoming folder's saved row. Closing
+tabs preserves their folder history. Unchanged filters leave the viewport intact;
+filtered/recursive search positions are excluded from normal-folder scroll memory.
