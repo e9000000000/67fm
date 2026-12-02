@@ -832,3 +832,33 @@ bool IsArchiveName(const std::wstring& name) {
     const wchar_t* ext = PathFindExtensionW(name.c_str());
     return ext && _wcsicmp(ext, L".zip") == 0;
 }
+
+
+bool CreateShortcut(const std::wstring& target, const std::wstring& destination,
+                    std::wstring& error) {
+    IShellLinkW* link = nullptr;
+    HRESULT result = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                      IID_PPV_ARGS(&link));
+    IPersistFile* file = nullptr;
+    if (SUCCEEDED(result)) result = link->SetPath(target.c_str());
+    if (SUCCEEDED(result)) result = link->SetWorkingDirectory(DirectoryOf(target).c_str());
+    if (SUCCEEDED(result)) result = link->QueryInterface(IID_PPV_ARGS(&file));
+    // Publish without replacing any existing file, even if a name collision races us.
+    wchar_t temporary[MAX_PATH]{};
+    if (SUCCEEDED(result) && !GetTempFileNameW(DirectoryOf(destination).c_str(), L"67l", 0, temporary))
+        result = HRESULT_FROM_WIN32(GetLastError());
+    if (SUCCEEDED(result)) result = file->Save(temporary, TRUE);
+    if (SUCCEEDED(result) && !MoveFileW(temporary, destination.c_str()))
+        result = HRESULT_FROM_WIN32(GetLastError());
+    if (*temporary) DeleteFileW(temporary);
+    if (file) file->Release();
+    if (link) link->Release();
+    if (FAILED(result)) {
+        error = GetErrorText(L"Cannot create shortcut " + destination + L" for " + target,
+                             HRESULT_FACILITY(result) == FACILITY_WIN32 ?
+                                 HRESULT_CODE(result) : static_cast<DWORD>(result));
+        return false;
+    }
+    error.clear();
+    return true;
+}

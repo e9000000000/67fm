@@ -61,6 +61,8 @@ std::string ToLowerAscii(std::string text);
 std::wstring KnownFolder(REFKNOWNFOLDERID id);
 
 // Shell helpers.
+bool CreateShortcut(const std::wstring& target, const std::wstring& destination,
+                    std::wstring& error);
 bool OpenWithShell(const std::wstring& path, const wchar_t* verb = L"open");
 void ShowProperties(HWND owner, const std::wstring& path);
 void OpenInExplorer(const std::wstring& path);

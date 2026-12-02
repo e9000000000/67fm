@@ -21,6 +21,7 @@ enum : unsigned int {
     kCmdOpenTerminal,
     kCmdGoToFile,
     kCmdRestoreRecycled,
+    kCmdCreateShortcut,
     kCmdCut,
     kCmdCopy,
     kCmdPaste,

@@ -111,6 +111,7 @@ private:
     void deleteSelection();
     void newFolder();
     void newFile();
+    void createShortcut();
     void renameSelection();
     void commitRename(int allIndex);
     void extractSelection(bool all);

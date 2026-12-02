@@ -26,8 +26,8 @@ constexpr COLORREF kDanger = RGB(224, 82, 82);
 // File list.
 constexpr COLORREF kHeader = RGB(15, 15, 15);
 constexpr COLORREF kHeaderText = RGB(128, 128, 128);
-constexpr COLORREF kRowHover = RGB(18, 18, 18);
-constexpr COLORREF kRowAlt = RGB(11, 11, 11);
+constexpr COLORREF kRowHover = RGB(38, 38, 38);
+constexpr COLORREF kRowAlt = RGB(16, 16, 16);
 constexpr COLORREF kFolder = RGB(92, 148, 222);
 constexpr COLORREF kArchive = RGB(120, 164, 203);
 constexpr COLORREF kFile = RGB(150, 150, 150);

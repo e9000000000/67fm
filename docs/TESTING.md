@@ -28,16 +28,20 @@ the summary is not `failed=0`.
   folders, single extraction, extract-all, search, content verification, entry
   count.
 - Invalid path handling.
+- Shortcut target and working directory round trip, Unicode/spaces, and no overwrite
+  on name collisions. The test never executes the shortcut.
 - Type-ahead: repeated letters cycle case-insensitively and wrap to the top;
   different letters refine the prefix, and no match preserves selection.
 
-Expected summary: `summary passed=66 failed=0`.
+Expected summary: `summary passed=67 failed=0`.
 
 ## Manual (only when needed)
 
 Do not use GUI automation in automated runs. For a release smoke test:
 
 - Open a folder, navigate with double-click and Backspace/Alt+Up.
+- Check brighter alternating rows and hover contrast; right-click an EXE and use
+  Create shortcut. Confirm the new `.lnk` appears beside it and is selected.
 - Open the bottom filter with Ctrl+F; close it with Esc.
 - Toggle the filter between This folder and Subfolders.
 - Cycle Details → One column → Two columns → icon views with Ctrl+wheel.

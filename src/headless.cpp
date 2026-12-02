@@ -2,6 +2,7 @@
 
 #include <windows.h>
 #include <objidl.h>
+#include <shlobj.h>
 
 #include <algorithm>
 #include <atomic>
@@ -728,6 +729,35 @@ int RunSelfTest(const std::wstring& logPath) {
         }
         log.result(L"invalid location", !ParseLocation(JoinPath(root, L"missing-no-such"),
                                                       archiveRoot, error));
+
+        log.result(L"shortcut target, working directory, and collision safety", [&] {
+            if (FAILED(OleInitialize(nullptr))) return false;
+            const std::wstring target = JoinPath(root, L"test app \u0416.exe");
+            const std::wstring destination = JoinPath(root, L"test app - Shortcut.lnk");
+            bool ok = WriteSmallFile(target, "test executable placeholder") &&
+                      CreateShortcut(target, destination, error);
+            IShellLinkW* link = nullptr;
+            IPersistFile* file = nullptr;
+            HRESULT result = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                               IID_PPV_ARGS(&link));
+            if (SUCCEEDED(result)) result = link->QueryInterface(IID_PPV_ARGS(&file));
+            if (SUCCEEDED(result)) result = file->Load(destination.c_str(), STGM_READ);
+            wchar_t storedTarget[MAX_PATH]{}, workingDirectory[MAX_PATH]{};
+            if (SUCCEEDED(result)) result = link->GetPath(storedTarget, MAX_PATH, nullptr, SLGP_RAWPATH);
+            if (SUCCEEDED(result)) result = link->GetWorkingDirectory(workingDirectory, MAX_PATH);
+            ok = ok && SUCCEEDED(result) && PathsEqual(storedTarget, target) &&
+                 PathsEqual(workingDirectory, root);
+            if (file) file->Release();
+            if (link) link->Release();
+            std::string before, after;
+            ok = ok && ReadSmallFile(destination, before) &&
+                 !CreateShortcut(target, destination, error) &&
+                 ReadSmallFile(destination, after) && before == after;
+            const std::wstring next = UniqueNumberedPath(root, L"test app - Shortcut.lnk");
+            ok = ok && next != destination && CreateShortcut(target, next, error);
+            OleUninitialize();
+            return ok;
+        }());
 
         RemoveTree(root);
     }

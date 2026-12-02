@@ -188,7 +188,7 @@ names, filesystem and archive location parsing, archive up/join/display, session
 and settings (including view mode, font face/size, and search-scope) round trips,
 single-instance payloads, drag-out `CF_HDROP` data, ZIP
 creation/listing/extraction/extract-all/search, and invalid paths. Expect
-`summary passed=66 failed=0`.
+`summary passed=67 failed=0`.
 
 Manual smoke (only when necessary, never in automated runs): tabs, breadcrumbs,
 Ctrl+F bottom filter and scope toggle, Ctrl+wheel zoom, category burger, rename,

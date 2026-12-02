@@ -30,7 +30,7 @@ bool UnavailableInRecycleBin(UINT id) {
     case kCmdNewFolder: case kCmdNewFile: case kCmdOpen: case kCmdOpenWith:
     case kCmdOpenTerminal: case kCmdCut: case kCmdCopy: case kCmdPaste:
     case kCmdRename: case kCmdDelete: case kCmdCopyPath: case kCmdProperties:
-    case kCmdGoToFile:
+    case kCmdGoToFile: case kCmdCreateShortcut:
         return true;
     default: return false;
     }
@@ -1306,6 +1306,29 @@ void App::newFile() {
     setStatusMessage(L"Created " + name);
 }
 
+void App::createShortcut() {
+    Tab* tab = activeTab();
+    if (!tab || tab->location.archive || tab->location.recycleBin) return;
+    const auto selected = fileList_.selectedEntries();
+    if (selected.size() != 1 || selected.front().directory ||
+        _wcsicmp(PathFindExtensionW(selected.front().path.c_str()), L".exe") != 0) return;
+    const std::wstring& target = selected.front().path;
+    const std::wstring name = FileNameOf(target);
+    const std::wstring path = UniqueNumberedPath(DirectoryOf(target),
+        name.substr(0, name.size() - 4) + L" - Shortcut.lnk");
+    std::wstring error;
+    if (!CreateShortcut(target, path, error)) {
+        ShowError(hwnd_, error);
+        return;
+    }
+    tab->selectAfterLoad = FileNameOf(path);
+    if (PathsEqual(DirectoryOf(path), tab->location.fsPath))
+        loadTab(*tab, true);
+    else
+        navigate(*tab, Location::FileSystem(DirectoryOf(path)));
+    setStatusMessage(L"Created " + FileNameOf(path));
+}
+
 void App::renameSelection() {
     Tab* tab = activeTab();
     if (!tab) {
@@ -1554,6 +1577,11 @@ void App::showFileContextMenu(POINT point, int viewRow) {
     }
     add(kCmdOpen, L"Open", hasSelection, L"Enter");
     add(kCmdOpenWith, L"Open with...", hasSelection && !archive);
+    const FileEntry* entry = fileList_.entryAt(fileList_.focusedIndex());
+    if (!archive && fileList_.selectedCount() == 1 && entry && !entry->directory &&
+        _wcsicmp(PathFindExtensionW(entry->path.c_str()), L".exe") == 0) {
+        add(kCmdCreateShortcut, L"Create shortcut", true);
+    }
     add(kCmdOpenExplorer, L"Show in Explorer", hasSelection || tab != nullptr);
     add(kCmdOpenTerminal, L"Open in Terminal", tab != nullptr, L"Ctrl+Alt+T");
     if (searchResultsActive_) {
@@ -2051,6 +2079,9 @@ void App::onCommand(UINT id) {
         break;
     case kCmdOpen:
         openSelection();
+        break;
+    case kCmdCreateShortcut:
+        createShortcut();
         break;
     case kCmdOpenWith:
         openWithSelection();
