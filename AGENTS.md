@@ -10,6 +10,13 @@ The look and interaction model follow the sibling projects `../67ed` and
 `../67t`: compact custom title/tab row, burger menu, one blue accent, one panel
 with tabs, small native Win32 controls, no installer, no menu bar, no sidebar.
 
+## Task completion
+
+After every completed task that changes this repository, run the relevant checks,
+commit the task's changes, and push the current branch to its remote without
+asking for confirmation. Include only changes belonging to the task. If committing
+or pushing fails, report the failure; never force-push to work around it.
+
 ## Current state
 
 M0–M4 are complete. The app builds as one x64 executable (~610 KiB) and has:
@@ -33,7 +40,7 @@ M0–M4 are complete. The app builds as one x64 executable (~610 KiB) and has:
 - recursive search results offer right-click → Go to File (navigate to the
   containing folder and select the match);
 - filesystem browsing, hidden-file toggle, new folder, new file, delete to Recycle
-  Bin, cut/copy/paste (colliding pastes become `name_2`, `name_3`, ...), copy
+  Bin, cut/copy/paste (conflicts offer Replace, Create copy, or Cancel), copy
   path, properties, Open With, Show in Explorer, and Open in Terminal (67t next
   to the EXE/sibling build, then Windows Terminal, then cmd);
 - optional per-user default folder handler: File → Set as Default File Manager

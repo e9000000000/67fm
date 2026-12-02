@@ -157,13 +157,13 @@ New Folder (`Ctrl+Shift+N`) creates `New folder` (or the next free
 `New folder (2)`) and starts inline rename. New File (`Ctrl+Alt+N`) creates an
 empty `New file.txt` the same way.
 
-Paste uses `CopyOrMovePaths` in `util.cpp`. A normal multi-item copy is a single
-`SHFileOperationW` call. If any destination name already exists, the copy is done
-one item at a time so each collision gets a numbered name from
-`UniqueNumberedPath`: `name_2`, `name_3`, ... (`file_2.txt` for files). Copying an
-item into its own folder therefore yields `folder_2` instead of a replace prompt.
-Moves are left to the shell's normal conflict handling, and a move into the
-source folder is skipped.
+Paste uses `CopyOrMovePaths` in `util.cpp`, processing items through
+`SHFileOperationW` with undo support. Existing destination names open a native
+three-button task dialog: Replace, Create copy, Cancel. Replace keeps the shell's
+overwrite confirmation. Create copy uses `UniqueNumberedPath`: `name_2`,
+`name_3`, ... (`file_2.txt` for files). Cancel stops remaining items, including
+when the shell operation is canceled. Copying an item into its own folder disables
+Replace; moving into its own folder is skipped. Drag/drop shares this behavior.
 
 ## ZIP handling
 

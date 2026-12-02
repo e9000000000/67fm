@@ -1,6 +1,7 @@
 #include "util.h"
 
 #include <dwmapi.h>
+#include <commctrl.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
@@ -727,82 +728,81 @@ void RecyclePaths(HWND owner, const std::vector<std::wstring>& paths) {
     }
 }
 
+namespace {
+constexpr int kReplace = 100;
+constexpr int kCreateCopy = 101;
+
+int AskPasteConflict(HWND owner, const std::wstring& target, bool sameFile) {
+    const TASKDIALOG_BUTTON buttons[] = {
+        {kReplace, L"Replace"}, {kCreateCopy, L"Create copy"}, {IDCANCEL, L"Cancel"}
+    };
+    const std::wstring message = target + L"\n\n" +
+        (sameFile ? L"This is the file you are copying. Create a copy with a different name?"
+                  : L"Replace the existing item, or create a copy with a different name?");
+    TASKDIALOGCONFIG dialog{};
+    dialog.cbSize = sizeof(dialog);
+    dialog.hwndParent = owner;
+    dialog.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+    dialog.pszWindowTitle = L"67fm";
+    dialog.pszMainInstruction = L"An item with this name already exists";
+    dialog.pszContent = message.c_str();
+    dialog.cButtons = static_cast<UINT>(std::size(buttons));
+    dialog.pButtons = buttons;
+    dialog.nDefaultButton = kCreateCopy;
+    dialog.lpCallbackData = sameFile;
+    dialog.pfCallback = [](HWND hwnd, UINT notification, WPARAM, LPARAM, LONG_PTR data) -> HRESULT {
+        if (notification == TDN_CREATED && data)
+            SendMessageW(hwnd, TDM_ENABLE_BUTTON, kReplace, FALSE);
+        return S_OK;
+    };
+    int choice = IDCANCEL;
+    if (FAILED(TaskDialogIndirect(&dialog, &choice, nullptr, nullptr))) return IDCANCEL;
+    return choice;
+}
+} // namespace
+
 void CopyOrMovePaths(HWND owner, const std::vector<std::wstring>& paths,
                      const std::wstring& destination, bool move) {
-    if (paths.empty() || destination.empty() || !DirectoryExists(destination)) {
-        return;
-    }
+    if (paths.empty() || destination.empty() || !DirectoryExists(destination)) return;
 
-    struct Pending {
-        std::wstring source;
-        std::wstring name;
-        bool directory = false;
-    };
-    std::vector<Pending> pending;
-    bool needsUniqueNames = false;
     for (const auto& path : paths) {
-        if (path.empty()) {
-            continue;
-        }
+        if (path.empty()) continue;
         const std::wstring source = FullPath(path);
         const bool directory = DirectoryExists(source);
-        if (!directory && !FileExists(source)) {
-            continue;
-        }
-        if (move && PathsEqual(DirectoryOf(source), destination)) {
-            continue;  // Already in the destination; moving onto itself is a no-op.
-        }
-        const std::wstring name = FileNameOf(source);
-        if (!move && GetFileAttributesW(JoinPath(destination, name).c_str()) !=
-                         INVALID_FILE_ATTRIBUTES) {
-            needsUniqueNames = true;
-        }
-        pending.push_back(Pending{source, name, directory});
-    }
-    if (pending.empty()) {
-        return;
-    }
+        if (!directory && !FileExists(source)) continue;
+        if (move && PathsEqual(DirectoryOf(source), destination)) continue;
 
-    const auto runOperation = [&](const std::vector<Pending>& batch, bool exactTarget) {
-        std::wstring from;
-        for (const auto& item : batch) {
-            from += item.source;
-            from.push_back(L'\0');
+        const std::wstring name = FileNameOf(source);
+        std::wstring target = JoinPath(destination, name);
+        if (GetFileAttributesW(target.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            const int choice = AskPasteConflict(owner, target, PathsEqual(source, target));
+            if (choice == IDCANCEL) return;
+            if (choice == kCreateCopy)
+                target = UniqueNumberedPath(destination, name, directory);
+            else if (choice != kReplace || PathsEqual(source, target))
+                return;
         }
+        std::wstring from = source;
         from.push_back(L'\0');
-        std::wstring to;
-        if (exactTarget) {
-            to = JoinPath(destination, batch.front().name);
-            if (!move) {
-                to = UniqueNumberedPath(destination, batch.front().name,
-                                        batch.front().directory);
-            }
-        } else {
-            to = destination;
-        }
-        to.push_back(L'\0');
-        to.push_back(L'\0');
+        from.push_back(L'\0');
+        target.push_back(L'\0');
+        target.push_back(L'\0');
         SHFILEOPSTRUCTW op{};
         op.hwnd = owner;
         op.wFunc = move ? FO_MOVE : FO_COPY;
         op.pFrom = from.c_str();
-        op.pTo = to.c_str();
-        op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR;
+        op.pTo = target.c_str();
+        // Exact target avoids nesting an existing destination directory. Keep the
+        // shell's overwrite confirmation and undo handling for replacements.
+        op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR | FOF_MULTIDESTFILES;
         const int result = SHFileOperationW(&op);
+        if (op.fAnyOperationsAborted) return;
         if (result != 0) {
-            ShowError(owner, std::wstring(move ? L"Move" : L"Copy") + L" failed (0x" +
-                                    std::to_wstring(result) + L").");
+            ShowError(owner, std::wstring(move ? L"Cannot move " : L"Cannot copy ") +
+                             source + L" to " + target.c_str() + L" (error " +
+                             std::to_wstring(result) + L").");
+            return;
         }
-    };
-
-    if (!needsUniqueNames) {
-        runOperation(pending, false);
-        return;
-    }
-    // Let the shell handle one item at a time so colliding copies get a fresh
-    // numbered name instead of a modal replace prompt.
-    for (const auto& item : pending) {
-        runOperation({item}, true);
     }
 }
 

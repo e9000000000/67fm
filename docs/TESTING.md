@@ -60,7 +60,7 @@ Do not use GUI automation in automated runs. For a release smoke test:
 - Go up a level and confirm the folder you left is selected and scrolled into view.
 - Click the path to edit it, then click the file list; confirm the address edit
   closes and the text is no longer selected.
-- Copy an item into its own folder and confirm `name_2`, then `name_3`.
+- Copy an item into its own folder, choose Create copy, and confirm `name_2`, then `name_3`.
 - Create/rename/delete an item; confirm Recycle Bin behavior.
 - Open a ZIP, descend into a folder, extract one file and all files.
 - Drag files from Explorer in, drag selected files out to Explorer, a browser file
@@ -180,3 +180,13 @@ images and videos may still use COM Surrogate, but decoding stays off the UI thr
 
 Measured on this machine (2026-12-01, release build): 1,000 mixed entries
 set/sort/first paint took 7.19 ms; 65 checks passed. EXE size: 807,936 bytes.
+
+## Paste conflicts
+
+Paste over an existing file and check the three-button popup: Replace, Create
+copy, Cancel. Replace continues through the shell's overwrite confirmation;
+Create copy uses the next available `name_2`, `name_3`, etc. Cancel (or Escape or
+closing the popup) stops the remaining paste items; already completed items stay.
+Check copied and cut files, repeated conflicts, and directories. Pasting a copy
+into its own folder disables Replace; moving to its own folder is a no-op.
+No automated test should open these dialogs or overwrite user files.
