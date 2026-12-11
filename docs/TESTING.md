@@ -190,3 +190,14 @@ closing the popup) stops the remaining paste items; already completed items stay
 Check copied and cut files, repeated conflicts, and directories. Pasting a copy
 into its own folder disables Replace; moving to its own folder is a no-op.
 No automated test should open these dialogs or overwrite user files.
+
+## Recycle Bin deletion
+
+Manual smoke with disposable files: recycle two files with the same name from
+separate folders, open Recycle Bin, and delete one using Del. Cancel the shell
+confirmation first and verify both remain; repeat and confirm that only the
+selected item disappears. Select multiple items (including a folder) and use
+right-click > Delete permanently; also check Edit > Delete permanently and
+Restore. Refresh must reflect canceled or partially completed operations.
+Deletion uses shell PIDLs and the shell confirmation, never recycled file paths.
+Automated tests must not permanently delete existing Recycle Bin contents.

@@ -76,7 +76,9 @@ bool ListRecycleBin(std::vector<FileEntry>& entries, std::wstring& error) {
     return true;
 }
 
-bool RestoreRecycleItems(HWND owner, const std::vector<FileEntry>& entries, std::wstring& error) {
+namespace {
+bool InvokeRecycleCommand(HWND owner, const std::vector<FileEntry>& entries,
+                          const char* verb, const std::wstring& action, std::wstring& error) {
     error.clear();
     if (entries.empty()) return false;
     std::vector<PCUITEMID_CHILD> ids;
@@ -91,20 +93,31 @@ bool RestoreRecycleItems(HWND owner, const std::vector<FileEntry>& entries, std:
     ComPtr<IContextMenu> menu;
     hr = folder->GetUIObjectOf(owner, static_cast<UINT>(ids.size()), ids.data(), IID_IContextMenu,
                               nullptr, reinterpret_cast<void**>(menu.GetAddressOf()));
-    if (FAILED(hr)) return Failed(L"Cannot restore Recycle Bin selection", hr, error);
+    if (FAILED(hr)) return Failed(L"Cannot " + action + L" Recycle Bin selection", hr, error);
     HMENU popup = CreatePopupMenu();
-    if (!popup) return Failed(L"Cannot create Restore command", HRESULT_FROM_WIN32(GetLastError()), error);
+    if (!popup) return Failed(L"Cannot create Recycle Bin command", HRESULT_FROM_WIN32(GetLastError()), error);
     hr = menu->QueryContextMenu(popup, 0, 1, 0x7FFF, CMF_NORMAL);
     if (SUCCEEDED(hr)) {
         CMINVOKECOMMANDINFO command{sizeof(command)};
         command.fMask = CMIC_MASK_NOASYNC;
         command.hwnd = owner;
-        command.lpVerb = "undelete";
+        command.lpVerb = verb;
         command.nShow = SW_SHOWNORMAL;
         hr = menu->InvokeCommand(&command);
     }
     DestroyMenu(popup);
     if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return false;
-    if (FAILED(hr)) return Failed(L"Cannot restore from Recycle Bin: " + entries.front().name, hr, error);
+    if (FAILED(hr)) return Failed(L"Cannot " + action + L" from Recycle Bin: " + entries.front().name, hr, error);
     return true;
+}
+
+}
+
+bool RestoreRecycleItems(HWND owner, const std::vector<FileEntry>& entries, std::wstring& error) {
+    return InvokeRecycleCommand(owner, entries, "undelete", L"restore", error);
+}
+
+bool DeleteRecycleItems(HWND owner, const std::vector<FileEntry>& entries, std::wstring& error) {
+    // Let the shell confirm permanent deletion and operate on the selected PIDLs.
+    return InvokeRecycleCommand(owner, entries, "delete", L"delete", error);
 }

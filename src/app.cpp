@@ -29,7 +29,7 @@ bool UnavailableInRecycleBin(UINT id) {
     switch (id) {
     case kCmdNewFolder: case kCmdNewFile: case kCmdOpen: case kCmdOpenWith:
     case kCmdOpenTerminal: case kCmdCut: case kCmdCopy: case kCmdPaste:
-    case kCmdRename: case kCmdDelete: case kCmdCopyPath: case kCmdProperties:
+    case kCmdRename: case kCmdCopyPath: case kCmdProperties:
     case kCmdGoToFile: case kCmdCreateShortcut:
         return true;
     default: return false;
@@ -456,7 +456,7 @@ void App::showMenuCategory(int category) {
         add(kCmdPaste, L"Paste", state.hasTab && !state.canExtract, L"Ctrl+V");
         separator();
         add(kCmdRename, L"Rename", state.hasSelection && !state.canExtract, L"F2");
-        add(kCmdDelete, L"Delete", state.hasSelection && !state.canExtract, L"Del");
+        add(kCmdDelete, state.recycleBin ? L"Delete permanently" : L"Delete", state.hasSelection && !state.canExtract, L"Del");
         separator();
         add(kCmdSelectAll, L"Select All", state.hasTab, L"Ctrl+A");
         add(kCmdInvertSelection, L"Invert Selection", state.hasTab);
@@ -1241,6 +1241,14 @@ void App::deleteSelection() {
         setStatusMessage(L"Nothing is selected.");
         return;
     }
+    if (tab->location.recycleBin) {
+        std::wstring error;
+        DeleteRecycleItems(hwnd_, selected, error);
+        // Cancellation or partial completion still requires an accurate listing.
+        loadTab(*tab, true);
+        if (!error.empty()) ShowError(hwnd_, error);
+        return;
+    }
     std::wstring message = selected.size() == 1
                                ? L"Move \"" + selected.front().name +
                                      L"\" to the Recycle Bin?"
@@ -1569,6 +1577,7 @@ void App::showFileContextMenu(POINT point, int viewRow) {
     };
     if (tab && tab->location.recycleBin) {
         add(kCmdRestoreRecycled, L"Restore", hasSelection);
+        add(kCmdDelete, L"Delete permanently", hasSelection, L"Del");
         separator();
         add(kCmdOpenExplorer, L"Show in Explorer", true);
         add(kCmdRefresh, L"Refresh", true, L"F5");
