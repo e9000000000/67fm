@@ -8,6 +8,7 @@
 #include <thread>
 #include <vector>
 
+#include "drives.h"
 #include "filelist.h"
 #include "foldersize.h"
 #include "location.h"
@@ -80,6 +81,7 @@ private:
     Tab& addTab(const Location& location);
     void selectTab(int index);
     void closeTab(int index);
+    void prepareList(const Location& location);
     void displayTab(Tab& tab);
     void loadTab(Tab& tab, bool preserveScroll);
     void navigate(Tab& tab, const Location& location, bool addHistory = true);
@@ -149,6 +151,7 @@ private:
     Settings settings_;
     std::map<std::wstring, int> folderScrollRows_;
     FolderSizes folderSizes_;
+    DriveList drives_;
     bool folderSizesStarted_ = false;
     UINT dpi_ = 96;
     bool closing_ = false;

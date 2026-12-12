@@ -2,6 +2,7 @@
 
 #include <commctrl.h>
 #include <commdlg.h>
+#include <dbt.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
@@ -25,6 +26,21 @@
 
 namespace {
 
+bool UnavailableInThisPc(UINT id, bool hasSelection) {
+    switch (id) {
+    case kCmdNewFolder: case kCmdNewFile: case kCmdOpenWith: case kCmdCreateShortcut:
+    case kCmdCut: case kCmdCopy: case kCmdPaste: case kCmdDelete: case kCmdRename:
+    case kCmdGoToFile: case kCmdExtract: case kCmdExtractAll:
+    case kCmdSortName: case kCmdSortSize: case kCmdSortDate: case kCmdSortType:
+    case kCmdSortAscending: case kCmdSortDescending:
+    case kCmdZoomIn: case kCmdZoomOut: case kCmdZoomReset:
+        return true;
+    case kCmdOpenTerminal: case kCmdProperties:
+        return !hasSelection;
+    default: return false;
+    }
+}
+
 bool UnavailableInRecycleBin(UINT id) {
     switch (id) {
     case kCmdNewFolder: case kCmdNewFile: case kCmdOpen: case kCmdOpenWith:
@@ -41,6 +57,7 @@ constexpr ULONG_PTR kCopyDataTag = 0x67F0;
 constexpr UINT kTimerSession = 1;
 constexpr UINT kTimerMessage = 2;
 constexpr UINT kTimerFolderSizes = 3;
+constexpr UINT kTimerDrives = 4;
 constexpr UINT kDownloadDone = WM_APP + 0x300;
 constexpr UINT kSearchDone = WM_APP + 0x301;
 
@@ -257,7 +274,7 @@ bool App::create(const std::vector<std::wstring>& initialPaths) {
     fileList_.setDragOutProvider([this]() {
         std::vector<std::wstring> paths;
         Tab* tab = activeTab();
-        if (!tab || tab->location.archive || tab->location.recycleBin) {
+        if (!tab || tab->location.archive || tab->location.IsVirtual()) {
             return paths;
         }
         for (const auto& entry : fileList_.selectedEntries()) {
@@ -342,6 +359,7 @@ MenuState App::currentMenuState() {
     state.hasSelection = fileList_.hasSelection();
     state.canExtract = tab && tab->location.archive;
     state.recycleBin = tab && tab->location.recycleBin;
+    state.thisPc = tab && tab->location.thisPc;
     state.isDefaultFileManager = shellintegration::IsDefaultFileManager();
     if (tab) {
         state.canBack = tab->historyIndex > 0;
@@ -415,7 +433,8 @@ void App::showMenuCategory(int category) {
         MenuItem item;
         item.id = id;
         item.label = label;
-        item.enabled = enabled && !(state.recycleBin && UnavailableInRecycleBin(id));
+        item.enabled = enabled && !(state.recycleBin && UnavailableInRecycleBin(id)) &&
+                       !(state.thisPc && UnavailableInThisPc(id, state.hasSelection));
         item.shortcut = shortcut;
         item.checked = checked;
         items.push_back(std::move(item));
@@ -566,15 +585,29 @@ void App::selectTab(int index) {
     markSessionDirty();
 }
 
-void App::displayTab(Tab& tab) {
+void App::prepareList(const Location& location) {
+    drives_.cancel();
+    KillTimer(hwnd_, kTimerDrives);
     folderSizes_.cancel();
     folderSizesStarted_ = false;
     fileList_.animateFolderSizes(false);
     KillTimer(hwnd_, kTimerFolderSizes);
-    if (!tab.loaded || tab.location.recycleBin) {
+    // A folder query could hide all the drives. A drive filter must not start
+    // a recursive search over the entire volume when a drive is opened.
+    if (location.thisPc != fileList_.driveView() && searchBar_.isVisible()) {
+        searchResultsActive_ = false;
+        searchBar_.hide();
+        fileList_.setFilter(L"");
+        layout();
+    }
+}
+
+void App::displayTab(Tab& tab) {
+    if (!tab.loaded || tab.location.IsVirtual()) {
         loadTab(tab, false);
         return;
     }
+    prepareList(tab.location);
     if (settings_.calculateFolderSizes) {
         for (auto& entry : tab.entries) {
             if (entry.directory) {
@@ -587,20 +620,20 @@ void App::displayTab(Tab& tab) {
     fileList_.setSort(tab.sortColumn, tab.sortAscending);
     fileList_.setEntries(tab.entries, false);
     fileList_.scrollToRow(tab.scrollRow);
-    fileList_.setEmptyMessage(tab.location.recycleBin ? L"Recycle Bin is empty" : L"Empty folder");
+    fileList_.setEmptyMessage(L"Empty folder");
     updatePathBar();
     updateStatus();
     applySearch();
 }
 
 void App::loadTab(Tab& tab, bool preserveScroll) {
-    folderSizes_.cancel();
-    folderSizesStarted_ = false;
-    fileList_.animateFolderSizes(false);
-    KillTimer(hwnd_, kTimerFolderSizes);
+    prepareList(tab.location);
     std::wstring error;
     std::vector<FileEntry> entries;
-    if (tab.location.recycleBin) {
+    if (tab.location.thisPc) {
+        drives_.start(entries, error);
+        if (drives_.pending()) SetTimer(hwnd_, kTimerDrives, 50, nullptr);
+    } else if (tab.location.recycleBin) {
         ListRecycleBin(entries, error);
     } else if (tab.location.archive) {
         if (!tab.zip || !PathsEqual(tab.zip->path(), tab.location.fsPath)) {
@@ -626,17 +659,19 @@ void App::loadTab(Tab& tab, bool preserveScroll) {
 
     if (&tab == activeTab()) {
         fileList_.setSort(tab.sortColumn, tab.sortAscending);
-        if (!error.empty()) {
+        if (!error.empty() && !tab.location.thisPc) {
             fileList_.clearEntries(error);
         } else {
-            fileList_.setEmptyMessage(tab.location.recycleBin ? L"Recycle Bin is empty" : L"Empty folder");
-            fileList_.setEntries(tab.entries, preserveScroll);
+            fileList_.setEmptyMessage(!error.empty() ? error : tab.location.thisPc ? L"No drives found" :
+                                      tab.location.recycleBin ? L"Recycle Bin is empty" : L"Empty folder");
+            fileList_.setEntries(tab.entries, preserveScroll, tab.location.thisPc);
             if (!preserveScroll && tab.scrollRow > 0) {
                 fileList_.scrollToRow(tab.scrollRow);
             }
             if (!tab.selectAfterLoad.empty()) {
                 for (size_t i = 0; i < tab.entries.size(); ++i) {
-                    if (_wcsicmp(tab.entries[i].name.c_str(), tab.selectAfterLoad.c_str()) == 0) {
+                    const auto& key = tab.location.thisPc ? tab.entries[i].path : tab.entries[i].name;
+                    if (_wcsicmp(key.c_str(), tab.selectAfterLoad.c_str()) == 0) {
                         fileList_.selectIndex(static_cast<int>(i));
                         fileList_.focus();
                         break;
@@ -725,7 +760,9 @@ void App::goUp() {
         return;
     }
     std::wstring leaving;
-    if (tab->location.archive) {
+    if (up.thisPc) {
+        leaving = tab->location.fsPath;
+    } else if (tab->location.archive) {
         leaving = tab->location.inner.empty() ? FileNameOf(tab->location.fsPath)
                                              : FileNameOf(tab->location.inner);
     } else {
@@ -735,7 +772,7 @@ void App::goUp() {
     navigate(*tab, up);
     // Keep the remembered viewport even if selecting the folder we left moved it.
     const auto position = folderScrollRows_.find(FolderScrollKey(up.ToString()));
-    if (position != folderScrollRows_.end() && !searchResultsActive_ && !fileList_.hasFilter())
+    if (!up.thisPc && position != folderScrollRows_.end() && !searchResultsActive_ && !fileList_.hasFilter())
         fileList_.scrollToRow(position->second);
 }
 
@@ -825,6 +862,13 @@ void App::openEntry(const FileEntry& entry) {
         return;
     }
     if (entry.directory) {
+        if (entry.drive) {
+            std::wstring error;
+            if (!CheckDriveRoot(entry.path, error)) {
+                setStatusMessage(error);
+                return;
+            }
+        }
         if (!entry.inner.empty() && tab->location.archive) {
             navigate(*tab, Location::InArchive(tab->location.fsPath, entry.inner));
         } else {
@@ -880,9 +924,9 @@ void App::openEntry(const FileEntry& entry) {
 void App::openPaths(const std::vector<std::wstring>& paths, bool) {
     Tab* last = nullptr;
     for (const auto& path : paths) {
-        if (_wcsicmp(path.c_str(), L"shell:RecycleBinFolder") == 0 ||
-            _wcsicmp(path.c_str(), L"::{645FF040-5081-101B-9F08-00AA002F954E}") == 0) {
-            last = &addTab(Location::RecycleBin());
+        Location location;
+        if (ParseVirtualLocation(path, location)) {
+            last = &addTab(location);
             continue;
         }
         const std::wstring full = FullPath(path);
@@ -996,7 +1040,7 @@ void App::updateTabBar() {
 }
 
 std::vector<PathCrumb> App::buildCrumbs(const Location& location) const {
-    if (location.recycleBin) return {{L"Recycle Bin", location.ToString(), false}};
+    if (location.IsVirtual()) return {{location.DisplayName(), location.ToString(), false}};
     std::vector<PathCrumb> crumbs;
     const std::wstring rootPath = location.archive ? DirectoryOf(location.fsPath)
                                                    : location.fsPath;
@@ -1316,7 +1360,7 @@ void App::newFile() {
 
 void App::createShortcut() {
     Tab* tab = activeTab();
-    if (!tab || tab->location.archive || tab->location.recycleBin) return;
+    if (!tab || tab->location.archive || tab->location.IsVirtual()) return;
     const auto selected = fileList_.selectedEntries();
     if (selected.size() != 1 || selected.front().directory ||
         _wcsicmp(PathFindExtensionW(selected.front().path.c_str()), L".exe") != 0) return;
@@ -1362,7 +1406,7 @@ void App::commitRename(int allIndex) {
         return;
     }
     const std::wstring newName = fileList_.takeRenameText();
-    if (tab->location.recycleBin) return;
+    if (tab->location.IsVirtual()) return;
     if (newName.empty()) {
         return;
     }
@@ -1499,7 +1543,7 @@ void App::openWithSelection() {
 
 void App::showInExplorer() {
     Tab* tab = activeTab();
-    if (tab && tab->location.recycleBin) {
+    if (tab && (tab->location.recycleBin || (tab->location.thisPc && !fileList_.hasSelection()))) {
         OpenWithShell(tab->location.ToString());
         return;
     }
@@ -1575,6 +1619,17 @@ void App::showFileContextMenu(POINT point, int viewRow) {
         item.separator = true;
         items.push_back(std::move(item));
     };
+    if (tab && tab->location.thisPc) {
+        add(kCmdOpen, L"Open", hasSelection, L"Enter");
+        add(kCmdOpenExplorer, L"Show in Explorer", true);
+        add(kCmdOpenTerminal, L"Open in Terminal", hasSelection, L"Ctrl+Alt+T");
+        add(kCmdCopyPath, L"Copy Path", hasSelection);
+        add(kCmdProperties, L"Properties", hasSelection, L"Alt+Enter");
+        separator();
+        add(kCmdRefresh, L"Refresh", true, L"F5");
+        menuBar_.showContextMenu(point, std::move(items));
+        return;
+    }
     if (tab && tab->location.recycleBin) {
         add(kCmdRestoreRecycled, L"Restore", hasSelection);
         add(kCmdDelete, L"Delete permanently", hasSelection, L"Del");
@@ -1637,14 +1692,16 @@ void App::showTabContextMenu(POINT point, int index) {
     items.push_back(std::move(separator));
     add(kCmdCopyPath, L"Copy Path", true);
     add(kCmdOpenExplorer, L"Show in Explorer", true);
-    add(kCmdOpenTerminal, L"Open in Terminal", true);
+    const Tab* tab = activeTab();
+    add(kCmdOpenTerminal, L"Open in Terminal", tab && (!tab->location.IsVirtual() ||
+                                                      (tab->location.thisPc && fileList_.hasSelection())));
     menuBar_.showContextMenu(point, std::move(items));
 }
 
 void App::handleDropPayload(const DropPayload& payload) {
     Tab* tab = activeTab();
-    if (tab && tab->location.recycleBin) {
-        setStatusMessage(L"Recycle Bin does not accept file or browser drops here.");
+    if (tab && tab->location.IsVirtual()) {
+        setStatusMessage(tab->location.DisplayName() + L" does not accept file or browser drops here.");
         return;
     }
     if (!tab) {
@@ -1750,7 +1807,7 @@ void App::applySearch() {
     }
     const bool visible = searchBar_.isVisible();
     const std::wstring query = visible ? searchBar_.query() : std::wstring();
-    if (settings_.calculateFolderSizes && !tab->location.archive && !tab->location.recycleBin &&
+    if (settings_.calculateFolderSizes && !tab->location.archive && !tab->location.IsVirtual() &&
         !(visible && !query.empty() && searchBar_.recursive())) {
         fileList_.animateFolderSizes(true);
         if (!folderSizesStarted_) {
@@ -1769,7 +1826,7 @@ void App::applySearch() {
         searchCancel_->store(true);
         searchCancel_.reset();
     }
-    if (tab->location.recycleBin) {
+    if (tab->location.IsVirtual()) {
         searchResultsActive_ = false;
         fileList_.setFilter(query);
         updateStatus();
@@ -1863,7 +1920,7 @@ void App::onSearchDone(void* pointer) {
         return;
     }
     Tab* tab = activeTab();
-    if (!tab || tab->location.archive || !searchBar_.isVisible() ||
+    if (!tab || tab->location.archive || tab->location.IsVirtual() || !searchBar_.isVisible() ||
         !searchBar_.recursive() || !PathsEqual(tab->location.fsPath, result->root) ||
         _wcsicmp(result->query.c_str(), searchBar_.query().c_str()) != 0) {
         return;
@@ -1889,7 +1946,7 @@ void App::toggleSearch() {
         return;
     }
     pathBar_.endEdit();
-    searchBar_.show();
+    searchBar_.show(fileList_.driveView());
     layout();
     applySearch();
 }
@@ -1965,6 +2022,10 @@ void App::applyUiFont() {
 
 void App::onCommand(UINT id) {
     Tab* tab = activeTab();
+    if (tab && tab->location.thisPc && UnavailableInThisPc(id, fileList_.hasSelection())) {
+        // Address and filter edits still accept the usual text clipboard shortcuts.
+        if (!(FocusIsEdit() && (id == kCmdCut || id == kCmdCopy || id == kCmdPaste))) return;
+    }
     if (tab && tab->location.recycleBin && UnavailableInRecycleBin(id)) {
         setStatusMessage(L"Use Restore to return Recycle Bin items to their original locations.");
         return;
@@ -2210,13 +2271,15 @@ void App::onCommand(UINT id) {
     case kCmdRecycleBin:
         if (tab) navigate(*tab, Location::RecycleBin());
         break;
+    case kCmdThisPc:
+        if (tab) navigate(*tab, Location::ThisPc());
+        break;
     case kCmdDesktop:
     case kCmdDocuments:
     case kCmdDownloads:
     case kCmdPictures:
     case kCmdVideos:
-    case kCmdHome:
-    case kCmdThisPc: {
+    case kCmdHome: {
         std::wstring path;
         if (id == kCmdDesktop) path = KnownFolder(FOLDERID_Desktop);
         if (id == kCmdDocuments) path = KnownFolder(FOLDERID_Documents);
@@ -2224,11 +2287,6 @@ void App::onCommand(UINT id) {
         if (id == kCmdPictures) path = KnownFolder(FOLDERID_Pictures);
         if (id == kCmdVideos) path = KnownFolder(FOLDERID_Videos);
         if (id == kCmdHome) path = KnownFolder(FOLDERID_Profile);
-        if (id == kCmdThisPc) {
-            wchar_t windows[MAX_PATH] = {};
-            GetWindowsDirectoryW(windows, static_cast<UINT>(std::size(windows)));
-            path = DriveRootOf(windows);
-        }
         if (!path.empty() && tab) {
             navigate(*tab, Location::FileSystem(path));
         }
@@ -2300,9 +2358,9 @@ void App::handleCopyData(LPARAM lParam) {
 void App::handleDropFiles(WPARAM wParam) {
     HDROP drop = reinterpret_cast<HDROP>(wParam);
     Tab* tab = activeTab();
-    if (tab && tab->location.recycleBin) {
+    if (tab && tab->location.IsVirtual()) {
         DragFinish(drop);
-        setStatusMessage(L"Recycle Bin does not accept drops here.");
+        setStatusMessage(tab->location.DisplayName() + L" does not accept drops here.");
         return;
     }
     if (!tab) {
@@ -2387,7 +2445,24 @@ LRESULT App::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
     case WM_EXITSIZEMOVE:
         markSessionDirty();
         return 0;
+    case WM_DEVICECHANGE:
+        if (wParam == DBT_DEVICEARRIVAL || wParam == DBT_DEVICEREMOVECOMPLETE) {
+            const auto* device = reinterpret_cast<const DEV_BROADCAST_HDR*>(lParam);
+            if (device && device->dbch_devicetype == DBT_DEVTYP_VOLUME &&
+                activeTab() && activeTab()->location.thisPc) {
+                refreshActive();
+            }
+        }
+        break;
     case WM_TIMER:
+        if (wParam == kTimerDrives) {
+            Tab* tab = activeTab();
+            if (tab && tab->location.thisPc && drives_.collect(tab->entries)) {
+                fileList_.updateDrives(tab->entries);
+            }
+            if (!drives_.pending()) KillTimer(hwnd_, kTimerDrives);
+            return 0;
+        }
         if (wParam == kTimerFolderSizes) {
             bool busy = false;
             auto results = folderSizes_.take(busy);
@@ -2529,7 +2604,6 @@ LRESULT App::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
     case filelist_events::kEscape:
         if (searchBar_.isVisible()) {
             searchBar_.hide();
-            searchBar_.clear();
             layout();
             applySearch();
         }
@@ -2556,7 +2630,6 @@ LRESULT App::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         return 0;
     case searchbar_events::kClose:
         searchBar_.hide();
-        searchBar_.clear();
         layout();
         applySearch();
         fileList_.focus();

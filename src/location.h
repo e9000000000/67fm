@@ -2,16 +2,18 @@
 
 #include <string>
 
-// A filesystem folder or a folder inside a ZIP archive. Archive locations are
+// A filesystem folder, virtual root, or folder inside a ZIP. Archive locations are
 // serialized as `C:\path\archive.zip\inner\folder`, which is also what the
 // address bar accepts.
 struct Location {
     bool archive = false;
     bool recycleBin = false;
-    std::wstring fsPath;  // filesystem folder, or filesystem path to the archive
+    bool thisPc = false;
+    std::wstring fsPath;  // folder, archive path, or shell identifier for a virtual root
     std::wstring inner;   // inside the archive, backslash separated, no leading slash
 
     static Location RecycleBin();
+    static Location ThisPc();
     static Location FileSystem(std::wstring path);
     static Location InArchive(std::wstring archivePath, std::wstring inner = {});
 
@@ -21,8 +23,10 @@ struct Location {
     std::wstring ParentPath() const;  // display path of the parent, empty at root
     bool Up(Location& out) const;
     bool Equals(const Location& other) const;
+    bool IsVirtual() const { return recycleBin || thisPc; }
     bool Valid() const { return !fsPath.empty(); }
 };
 
+bool ParseVirtualLocation(const std::wstring& text, Location& out);
 bool ParseLocation(const std::wstring& text, Location& out, std::wstring& error);
 std::wstring NormalizeInner(std::wstring inner);

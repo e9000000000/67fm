@@ -21,6 +21,9 @@ the summary is not `failed=0`.
   folder-first comparison, unique destination names.
 - Filesystem and archive-URL location parsing, `Up`, `Join`, `DisplayName`,
   `ParentPath`.
+- This PC shell aliases, parent navigation, session restore and the Windows
+  volume's capacity. A hidden file list checks the fixed two-column layout,
+  drive-letter selection, usage and low-space bars, and folder zoom restoration.
 - Session and settings (including view mode, font face/size, and search-scope) JSON
   round trips.
 - Single-instance path payloads, including the empty payload.
@@ -33,7 +36,7 @@ the summary is not `failed=0`.
 - Type-ahead: repeated letters cycle case-insensitively and wrap to the top;
   different letters refine the prefix, and no match preserves selection.
 
-Expected summary: `summary passed=67 failed=0`.
+Expected summary: `summary passed=72 failed=0`.
 
 ## Manual (only when needed)
 
@@ -51,6 +54,10 @@ Do not use GUI automation in automated runs. For a release smoke test:
   PNG with transparency blends into the row background without halos or blocks.
 - Drag details column separators and confirm widths persist after restart.
 - Press Ctrl+G and confirm the Go menu opens, including Videos.
+- From an icon view, choose Ctrl+G > This PC. Confirm two columns, volume labels
+  and free/total space. Try Ctrl+wheel and Ctrl+0, then open a drive and check
+  the original icon view. Alt+Up should select the drive in This PC. Check F5,
+  tab switching, USB insertion/removal and reopening the session.
 - Use Open in Terminal (Ctrl+Alt+T) on a folder.
 - Set as Default File Manager, run `start .` in cmd, then restore Explorer.
 - Create a folder and a file with New Folder / New File, then rename inline.

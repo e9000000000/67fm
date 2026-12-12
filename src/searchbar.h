@@ -16,11 +16,10 @@ public:
     bool create(HWND parent, HINSTANCE instance);
     HWND hwnd() const { return hwnd_; }
 
-    void show();
+    void show(bool drivesOnly);
     void hide();
     bool isVisible() const { return visible_; }
     void focus();
-    void clear();
     std::wstring query() const;
     bool recursive() const { return recursive_; }
     void setRecursive(bool recursive);
@@ -56,6 +55,7 @@ private:
     bool closeHover_ = false;
     bool scopeHover_ = false;
     bool recursive_ = false;
+    bool drivesOnly_ = false;
     RECT closeRect_{};
     RECT scopeRect_{};
     RECT editRect_{};

@@ -32,6 +32,7 @@ deliberately not copied.
 - New/renamed items, up-navigation and closing a search select and scroll the
   relevant row into view; search results have Go to File.
 - Go menu includes Desktop, Documents, Downloads, Pictures, Videos, Home, This PC.
+- This PC lists drives in two columns with space meters and preserves folder zoom.
 - Drag files in from Explorer and out to Explorer, browsers, and chat apps.
 
 ### M2 — tabs and sessions (done)
@@ -58,7 +59,6 @@ deliberately not copied.
 
 ### M5 — polish/backlog
 
-- Drive list for “This PC”.
 - Batch rename.
 - Preview/inspector overlay without adding a side panel.
 - Archive drag-out (extract to temp and provide `CF_HDROP`).

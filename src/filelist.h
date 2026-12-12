@@ -59,7 +59,10 @@ public:
     bool create(HWND parent, HINSTANCE instance);
     HWND hwnd() const { return hwnd_; }
 
-    void setEntries(std::vector<FileEntry> entries, bool preserveScroll = false);
+    void setEntries(std::vector<FileEntry> entries, bool preserveScroll = false,
+                    bool driveView = false);
+    bool driveView() const { return driveView_; }
+    void updateDrives(const std::vector<FileEntry>& entries);
     void animateFolderSizes(bool active);
     void updateFolderSizes(const std::vector<FolderSizeResult>& results);
     void clearEntries(const std::wstring& message);
@@ -67,7 +70,7 @@ public:
     void setFilter(const std::wstring& filter);
     bool hasFilter() const { return !filter_.empty(); }
     void setViewMode(ViewMode mode);
-    ViewMode viewMode() const { return viewMode_; }
+    ViewMode viewMode() const { return driveView_ ? ViewMode::TwoColumns : viewMode_; }
     void setFont(const std::wstring& face, int points);
     const std::wstring& fontFace() const { return fontFace_; }
     int fontSize() const { return fontSize_; }
@@ -127,7 +130,8 @@ private:
     LRESULT handleMessage(UINT message, WPARAM wParam, LPARAM lParam);
 
     void ensureFont();
-    bool detailsMode() const { return viewMode_ == ViewMode::Details; }
+    void ensureDriveFont(HDC dc);
+    bool detailsMode() const { return viewMode() == ViewMode::Details; }
     int rowHeightPixels() const;
     int headerHeightPixels() const;
     int iconSizePixels() const;
@@ -145,6 +149,7 @@ private:
     void drawRow(HDC dc, int viewRow, int y, int width);
     void drawTile(HDC dc, int viewRow, const RECT& cell, bool selected, bool hover,
                   bool dropTarget);
+    void drawDrive(HDC dc, const FileEntry& entry, const RECT& cell);
     void drawIcon(HDC dc, const FileEntry& entry, int x, int y);
     HBITMAP previewFor(const FileEntry& entry, int index, int size);
     void drawPreview(HDC dc, HBITMAP bitmap, int x, int y, int size);
@@ -169,6 +174,8 @@ private:
     IDropTarget* dropTarget_ = nullptr;
     HBRUSH editBrush_ = nullptr;
     HFONT font_ = nullptr;
+    HFONT driveFont_ = nullptr;
+    int driveTextWidth_ = 0;
     UINT dpi_ = 96;
 
     std::vector<FileEntry> entries_;
@@ -179,6 +186,7 @@ private:
     int sortColumn_ = 0;
     bool sortAscending_ = true;
     ViewMode viewMode_ = ViewMode::Details;
+    bool driveView_ = false;
     int fontSize_ = 9;
     std::wstring fontFace_ = L"Segoe UI";
     PreviewCache previews_;

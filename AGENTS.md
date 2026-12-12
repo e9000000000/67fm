@@ -30,6 +30,8 @@ M0–M4 are complete. The app builds as one x64 executable (~610 KiB) and has:
 - zoomable view modes: Ctrl+wheel, Ctrl++/Ctrl-, or Ctrl+0 moves from Details to
   One column, Two columns, Small icons, Medium icons, Large icons, and Extra
   large icons; separate List Font and Interface Font dialogs in the View menu;
+- Ctrl+G > This PC opens a two-column drive picker with free and total space.
+  It preserves the normal folder view. Alt+Up from a drive root returns here;
 - no status bar: item counts and free-space chrome are gone; transient action
   messages appear at the right side of the breadcrumb row;
 - a virtualized, custom-drawn details list (Name, Size, Date modified, Type)
@@ -53,8 +55,7 @@ M0–M4 are complete. The app builds as one x64 executable (~610 KiB) and has:
 - session restore (tabs, scroll positions, sort, window placement), settings,
   single-instance handoff, and a headless self-test.
 
-Known gaps: drive list for “This PC” (it opens the Windows drive root), archive
-creation, batch rename, preview/inspector, and archive drag-out.
+Known gaps: archive creation, batch rename, preview/inspector, and archive drag-out.
 
 ## Build
 
@@ -103,6 +104,7 @@ src/
   theme.h           palette and UI metrics
   location.*        filesystem vs archive location model and path parsing
   fs.*              directory enumeration and entry sorting
+  drives.*          logical drives and asynchronous local volume capacity queries
   recyclebin.*      shell Recycle Bin listing and native batch Restore
   foldersize.*      cancellable folder-size workers and result delivery
   ntfssize.*        read-only NTFS MFT decoding and size aggregation
@@ -195,7 +197,7 @@ names, filesystem and archive location parsing, archive up/join/display, session
 and settings (including view mode, font face/size, and search-scope) round trips,
 single-instance payloads, drag-out `CF_HDROP` data, ZIP
 creation/listing/extraction/extract-all/search, and invalid paths. Expect
-`summary passed=67 failed=0`.
+`summary passed=72 failed=0`.
 
 Manual smoke (only when necessary, never in automated runs): tabs, breadcrumbs,
 Ctrl+F bottom filter and scope toggle, Ctrl+wheel zoom, category burger, rename,

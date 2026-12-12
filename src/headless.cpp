@@ -13,6 +13,7 @@
 
 #include "download.h"
 #include "dragout.h"
+#include "drives.h"
 #include "fs.h"
 #include "filelist.h"
 #include "ipc.h"
@@ -26,6 +27,7 @@
 #include "ntfshelper.h"
 #include <cstring>
 #include "session.h"
+#include "theme.h"
 #include "util.h"
 #include "zip.h"
 
@@ -217,6 +219,53 @@ int RunSelfTest(const std::wstring& logPath) {
     }());
     log.result(L"NTFS helper rejects invalid connection", RunNtfsHelper(L"not-a-pipe", 0) != 0);
     log.result(L"NTFS acceleration disabled by default", !Settings{}.fastNtfsSizes);
+    log.result(L"This PC location, shell aliases and drive parent", [] {
+        const Location pc = Location::ThisPc();
+        const Location root = Location::FileSystem(L"D:\\");
+        Location parsed, alias, up;
+        std::wstring error;
+        return pc.Valid() && pc.IsVirtual() && pc.DisplayName() == L"This PC" &&
+               ParseLocation(L" \"shell:MyComputerFolder\" ", parsed, error) && pc.Equals(parsed) &&
+               ParseLocation(L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", alias, error) &&
+               pc.Equals(alias) && !pc.Equals(Location::RecycleBin()) &&
+               !pc.Equals(Location::FileSystem(pc.fsPath)) && !pc.Up(up) && pc.ParentPath().empty() &&
+               root.Up(up) && up.Equals(pc) && root.ParentPath() == pc.ToString();
+    }());
+    log.result(L"This PC drive list and system volume capacity", [] {
+        wchar_t windows[MAX_PATH]{};
+        if (!GetWindowsDirectoryW(windows, static_cast<UINT>(std::size(windows)))) return false;
+        const std::wstring system = DriveRootOf(windows);
+        ULARGE_INTEGER total{};
+        if (!GetDiskFreeSpaceExW(system.c_str(), nullptr, &total, nullptr)) return false;
+        DriveList drives;
+        std::vector<FileEntry> entries;
+        std::wstring error;
+        drives.start(entries, error);
+        if (!error.empty() || entries.empty() || !CheckDriveRoot(system, error)) return false;
+        const auto drive = std::find_if(entries.begin(), entries.end(), [&](const FileEntry& e) {
+            return PathsEqual(e.path, system);
+        });
+        if (drive == entries.end() || !drive->directory || !drive->drive) return false;
+        const ULONGLONG deadline = GetTickCount64() + 5000;
+        while (drives.pending() && !drive->drive->total && GetTickCount64() < deadline) {
+            drives.collect(entries);
+            if (!drive->drive->total) Sleep(1);
+        }
+        drives.cancel();
+        return drive->drive->total == total.QuadPart && drive->drive->available <= total.QuadPart &&
+               drive->name.find(drive->path.substr(0, 2)) != std::wstring::npos &&
+               drive->drive->text.find(L" free of ") != std::wstring::npos;
+    }());
+    log.result(L"drive meters show usage, low space, unavailable and large capacities", [] {
+        constexpr auto tb = 1ULL << 40;
+        const DriveSpace normal(tb / 2, 2 * tb), low(1, 10), full(0, tb), empty(tb, tb);
+        const DriveSpace missing(0, 0), inconsistent(5, 4);
+        return normal.text == L"512 GB free of 2.00 TB" && normal.usedWidth(200) == 150 &&
+               !normal.low() && low.low() && low.usedWidth(200) == 180 &&
+               full.low() && full.usedWidth(200) == 200 && empty.usedWidth(200) == 0 &&
+               !missing.low() && missing.text == L"Space unavailable" && !missing.usedWidth(200) &&
+               !inconsistent.usedWidth(200);
+    }());
     log.result(L"recycle bin location", [] {
         const Location bin = Location::RecycleBin();
         return bin.Valid() && bin.recycleBin && !bin.archive && bin.DisplayName() == L"Recycle Bin" &&
@@ -262,6 +311,80 @@ int RunSelfTest(const std::wstring& logPath) {
                 list.setFilter(L"no matching names");
                 ok = ok && list.firstVisibleRow() == 0 && list.hasFilter();
                 RevokeDragDrop(list.hwnd());
+            }
+            if (host) DestroyWindow(host);
+        }
+        OleUninitialize();
+        return ok;
+    }());
+    log.result(L"This PC keeps two columns, paints usage and restores folder zoom", [] {
+        if (FAILED(OleInitialize(nullptr))) return false;
+        HWND host = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 800, 300,
+                                    nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        bool ok = false;
+        {
+            FileList list;
+            if (host && list.create(host, GetModuleHandleW(nullptr))) {
+                const int width = theme::Scale(800, DpiOfWindow(host));
+                const int height = theme::Scale(250, DpiOfWindow(host));
+                list.layout(0, 0, width, height);
+                list.setViewMode(ViewMode::LargeIcons);
+                list.setSort(1, false);
+                std::vector<FileEntry> entries(3);
+                entries[0].name = L"Archive (Z:)";
+                entries[0].path = L"Z:\\";
+                entries[0].drive = std::make_shared<DriveSpace>(0, 0);
+                entries[1].name = L"System (C:)";
+                entries[1].path = L"C:\\";
+                entries[1].drive = std::make_shared<DriveSpace>(25, 100);
+                entries[2].name = L"Data (D:)";
+                entries[2].path = L"D:\\";
+                entries[2].drive = std::make_shared<DriveSpace>(5, 100);
+                for (auto& entry : entries) entry.directory = true;
+                list.setEntries(entries, false, true);
+                list.setViewMode(ViewMode::Details);
+                SendMessageW(list.hwnd(), WM_MOUSEWHEEL, MAKEWPARAM(MK_CONTROL, WHEEL_DELTA), 0);
+                ok = !IsWindowVisible(host) && list.viewMode() == ViewMode::TwoColumns &&
+                     list.indexFromPoint(width / 4, 5) == 0 &&
+                     list.indexFromPoint(width * 3 / 4, 5) == 1 &&
+                     list.allIndexFromRow(0) == 1 && list.allIndexFromRow(1) == 2;
+                HDC screen = GetDC(nullptr);
+                HDC dc = CreateCompatibleDC(screen);
+                HBITMAP bitmap = CreateCompatibleBitmap(screen, width, height);
+                HGDIOBJ old = SelectObject(dc, bitmap);
+                SendMessageW(list.hwnd(), WM_PRINTCLIENT, reinterpret_cast<WPARAM>(dc), PRF_CLIENT);
+                bool meters = false;
+                for (int y = 0; y < height; ++y) {
+                    if (GetPixel(dc, width / 4, y) == theme::kAccent &&
+                        GetPixel(dc, width * 3 / 4, y) == theme::kDanger &&
+                        GetPixel(dc, width * 9 / 20, y) == theme::kDriveTrack) {
+                        meters = true;
+                        break;
+                    }
+                }
+                SelectObject(dc, old);
+                DeleteObject(bitmap);
+                DeleteDC(dc);
+                ReleaseDC(nullptr, screen);
+                SendMessageW(list.hwnd(), WM_CHAR, L'z', 0);
+                ok = ok && meters && list.focusedIndex() == 0;
+                entries[0].name = L"New volume (Z:)";
+                list.updateDrives(entries);
+                ok = ok && list.focusedIndex() == 0 && list.selectedCount() == 1;
+                list.setFilter(L"new volume");
+                ok = ok && list.rowCount() == 1 && list.allIndexFromRow(0) == 0;
+                entries[0].name = L"Archive (Z:)";
+                entries[2].name = L"New volume (D:)";
+                list.updateDrives(entries);
+                ok = ok && list.rowCount() == 1 && list.allIndexFromRow(0) == 2;
+                list.setFilter(L"");
+                list.layout(0, 0, width, theme::Scale(60, DpiOfWindow(host)));
+                list.selectIndex(1);
+                list.scrollToRow(1);
+                list.updateDrives(entries);
+                ok = ok && list.firstVisibleRow() == 1 && list.focusedIndex() == 1;
+                list.setEntries({});
+                ok = ok && list.viewMode() == ViewMode::LargeIcons;
             }
             if (host) DestroyWindow(host);
         }
@@ -590,6 +713,19 @@ int RunSelfTest(const std::wstring& logPath) {
             SessionState loaded; Location location; std::wstring error;
             return SaveSessionFile(file, session) && LoadSessionFile(file, loaded) && loaded.tabs.size() == 1 &&
                    ParseLocation(loaded.tabs[0].path, location, error) && location.recycleBin;
+        }());
+
+        log.result(L"This PC session round trip", [&]() {
+            SessionState session, loaded;
+            TabSession tab;
+            tab.path = Location::ThisPc().ToString();
+            session.tabs.push_back(tab);
+            session.active = 0;
+            const std::wstring file = JoinPath(root, L"drives-session.json");
+            Location restored;
+            return SaveSessionFile(file, session) && LoadSessionFile(file, loaded) &&
+                   loaded.tabs.size() == 1 && ParseLocation(loaded.tabs[0].path, restored, error) &&
+                   restored.thisPc;
         }());
 
         log.result(L"folder scroll history survives closed tabs", [&]() {

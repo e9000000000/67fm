@@ -5,12 +5,16 @@ fast: no browser engine, no installer, no telemetry, no background indexer.
 
 ## Features
 
-- **Tabs, not panels.** Each tab is a folder or a folder inside a ZIP archive.
+- **Tabs, not panels.** Tabs can show folders, ZIP contents, This PC, or the Recycle Bin.
   Tabs share the full caption row. Drag tabs to reorder, middle-click to close,
   and restore the whole session on the next launch.
 - **Breadcrumbs + address bar.** Click any path segment or press `Ctrl+L` to type
   a path. Use `Alt+Left`/`Alt+Right` for history and `Alt+Up` for the parent
   folder; there are no navigation buttons.
+- **This PC.** Press `Ctrl+G` and choose **This PC** to see drives in two columns.
+  Each local drive shows a usage bar and free space out of its total capacity.
+  Double-click a drive or press `Enter` to open it in your usual view. At the
+  drive root, `Alt+Up` or `Backspace` returns to the drive list.
 - **Fast details list.** Name, size, modified date, and type; folders first;
   click headers to sort; drag column separators to resize; type-ahead selection;
   inline rename (`F2`). Column widths are remembered.
@@ -87,4 +91,3 @@ The self-test is headless (`build\67fm.exe --selftest`).
 - Network access is only used for a download you start by dropping a URL or image
   from a browser.
 - Files inside a ZIP are read-only; extract them to edit or open them normally.
-- “This PC” currently opens the Windows drive root rather than a drive list.

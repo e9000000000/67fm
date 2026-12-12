@@ -32,6 +32,9 @@ constexpr COLORREF kFolder = RGB(92, 148, 222);
 constexpr COLORREF kArchive = RGB(120, 164, 203);
 constexpr COLORREF kFile = RGB(150, 150, 150);
 constexpr COLORREF kSuccess = RGB(112, 196, 120);
+constexpr COLORREF kDriveTrack = RGB(56, 59, 64);
+constexpr COLORREF kDriveTop = RGB(162, 180, 198);
+constexpr COLORREF kDriveFace = RGB(84, 105, 124);
 
 constexpr int kMenuHeight = 30;
 constexpr int kTabHeight = 28;
@@ -42,6 +45,9 @@ constexpr int kTabMinWidth = 96;
 constexpr int kTabMaxWidth = 240;
 constexpr int kRowHeight = 25;
 constexpr int kHeaderHeight = 27;
+constexpr int kDrivePadding = 9;
+constexpr int kDriveBarGap = 3;
+constexpr int kDriveBarHeight = 10;
 
 inline int Scale(int value, UINT dpi) {
     return MulDiv(value, static_cast<int>(dpi), 96);

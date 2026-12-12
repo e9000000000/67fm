@@ -1,6 +1,7 @@
 #include "filelist.h"
 #include "commands.h"
 #include "dragout.h"
+#include "drives.h"
 
 #include <windowsx.h>
 #include <ole2.h>
@@ -183,16 +184,15 @@ public:
     HRESULT STDMETHODCALLTYPE DragEnter(IDataObject* data, DWORD keys, POINTL point,
                                         DWORD* effect) override {
         (void)data;
-        (void)keys;
-        POINT client{point.x, point.y};
-        ScreenToClient(list_->hwnd(), &client);
-        list_->setDropTargetRow(list_->indexFromPoint(client.x, client.y));
-        if (effect) *effect = DROPEFFECT_COPY;
-        return S_OK;
+        return DragOver(keys, point, effect);
     }
 
     HRESULT STDMETHODCALLTYPE DragOver(DWORD keys, POINTL point, DWORD* effect) override {
         (void)keys;
+        if (list_->driveView()) {
+            if (effect) *effect = DROPEFFECT_NONE;
+            return S_OK;
+        }
         POINT client{point.x, point.y};
         ScreenToClient(list_->hwnd(), &client);
         list_->setDropTargetRow(list_->indexFromPoint(client.x, client.y));
@@ -207,7 +207,8 @@ public:
     HRESULT STDMETHODCALLTYPE Drop(IDataObject* data, DWORD keys, POINTL point,
                                    DWORD* effect) override {
         list_->setDropTargetRow(-1);
-        if (!data || !list_) {
+        if (!data || list_->driveView()) {
+            if (effect) *effect = DROPEFFECT_NONE;
             return S_OK;
         }
         POINT client{point.x, point.y};
@@ -336,6 +337,7 @@ private:
 
 FileList::~FileList() {
     clearPreviews();
+    if (driveFont_) DeleteObject(driveFont_);
     if (dropTarget_) {
         dropTarget_->Release();
         dropTarget_ = nullptr;
@@ -393,6 +395,7 @@ void FileList::ensureFont() {
         return;
     }
     dpi_ = dpi;
+    driveTextWidth_ = 0;
     if (font_) {
         DeleteObject(font_);
     }
@@ -401,6 +404,25 @@ void FileList::ensureFont() {
                         CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, fontFace_.c_str());
     if (edit_) {
         SendMessageW(edit_, WM_SETFONT, reinterpret_cast<WPARAM>(font_), TRUE);
+    }
+}
+
+void FileList::ensureDriveFont(HDC dc) {
+    // Fit the whole capacity line when a large list font meets a narrow column.
+    const int width = cellWidthPixels() - iconSizePixels() - 3 * theme::Scale(theme::kDrivePadding, dpi_);
+    if (width == driveTextWidth_) return;
+    driveTextWidth_ = width;
+    if (driveFont_) {
+        DeleteObject(driveFont_);
+        driveFont_ = nullptr;
+    }
+    constexpr wchar_t sample[] = L"88.8 GB free of 88.8 GB";
+    SIZE size{};
+    LOGFONTW font{};
+    if (width > 0 && GetTextExtentPoint32W(dc, sample, static_cast<int>(std::size(sample)) - 1, &size) &&
+        size.cx > width && GetObjectW(font_, sizeof(font), &font)) {
+        font.lfHeight = -std::max(1L, -font.lfHeight * width / size.cx - 1);
+        driveFont_ = CreateFontIndirectW(&font);
     }
 }
 
@@ -418,7 +440,7 @@ int FileList::headerHeightPixels() const {
 
 int FileList::iconSizePixels() const {
     const int delta = fontSize_ - 9;
-    switch (viewMode_) {
+    switch (viewMode()) {
     case ViewMode::Details: {
         const int desired = theme::Scale(std::max(12, 16 + delta * 2), dpi_);
         return std::max(theme::Scale(12, dpi_),
@@ -444,7 +466,7 @@ int FileList::cellWidthPixels() const {
     GetClientRect(hwnd_, &client);
     const int available = std::max(1, static_cast<int>(client.right) - scrollbarWidth_);
     const int delta = std::max(0, fontSize_ - 9);
-    switch (viewMode_) {
+    switch (viewMode()) {
     case ViewMode::OneColumn:
         return available;
     case ViewMode::TwoColumns:
@@ -463,7 +485,11 @@ int FileList::cellWidthPixels() const {
 }
 
 int FileList::cellHeightPixels() const {
-    switch (viewMode_) {
+    if (driveView_) {
+        return 2 * (theme::Scale(theme::kDrivePadding, dpi_) + theme::Scale(fontSize_ * 2, dpi_) +
+                    theme::Scale(theme::kDriveBarGap, dpi_)) + theme::Scale(theme::kDriveBarHeight, dpi_);
+    }
+    switch (viewMode()) {
     case ViewMode::OneColumn:
     case ViewMode::TwoColumns:
         return theme::Scale(fontSize_ * 2 + 28, dpi_);
@@ -478,13 +504,13 @@ int FileList::cellHeightPixels() const {
 }
 
 int FileList::columns() const {
-    if (viewMode_ == ViewMode::OneColumn) {
+    if (viewMode() == ViewMode::OneColumn) {
         return 1;
     }
-    if (viewMode_ == ViewMode::TwoColumns) {
+    if (viewMode() == ViewMode::TwoColumns) {
         return 2;
     }
-    if (viewMode_ == ViewMode::Details) {
+    if (detailsMode()) {
         return 1;
     }
     RECT client{};
@@ -514,7 +540,6 @@ void FileList::layout(int x, int y, int width, int height) {
         return;
     }
     SetWindowPos(hwnd_, nullptr, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
-    dpi_ = DpiOfWindow(hwnd_);
     ensureFont();
     updateMetrics();
     clampScroll();
@@ -527,7 +552,7 @@ void FileList::invalidate() {
     }
 }
 
-void FileList::setEntries(std::vector<FileEntry> entries, bool preserveScroll) {
+void FileList::setEntries(std::vector<FileEntry> entries, bool preserveScroll, bool driveView) {
     if (renaming_) {
         commitInlineEdit(true);
     }
@@ -543,6 +568,8 @@ void FileList::setEntries(std::vector<FileEntry> entries, bool preserveScroll) {
         focusKey = entry.path.empty() ? entry.name : entry.path;
     }
 
+    if (driveView_ != driveView) typeBuffer_.clear();
+    driveView_ = driveView;
     entries_ = std::move(entries);
     selected_.clear();
     focusRow_ = -1;
@@ -574,6 +601,19 @@ void FileList::setEntries(std::vector<FileEntry> entries, bool preserveScroll) {
     updateMetrics();
     clampScroll();
     notify(filelist_events::kSelectionChanged);
+    invalidate();
+}
+
+void FileList::updateDrives(const std::vector<FileEntry>& entries) {
+    if (!driveView_ || entries.size() != entries_.size()) return;
+    // The roots and letter order stay fixed for this scan. Don't reset hover,
+    // selection or the viewport when a slow volume supplies its label or space.
+    entries_ = entries;
+    if (hasFilter()) {
+        rebuildView(true);
+        updateMetrics();
+        clampScroll();
+    }
     invalidate();
 }
 
@@ -615,6 +655,7 @@ void FileList::updateFolderSizes(const std::vector<FolderSizeResult>& results) {
 
 void FileList::clearEntries(const std::wstring& message) {
     clearPreviews();
+    driveView_ = false;
     entries_.clear();
     view_.clear();
     selected_.clear();
@@ -654,6 +695,7 @@ void FileList::setFilter(const std::wstring& filter) {
 }
 
 void FileList::setViewMode(ViewMode mode) {
+    if (driveView_) return;
     const int value = std::max(0, std::min(ViewModeCount() - 1, static_cast<int>(mode)));
     const ViewMode next = static_cast<ViewMode>(value);
     if (next == viewMode_) {
@@ -731,6 +773,7 @@ void FileList::rebuildView(bool preserveScroll) {
     std::stable_sort(view_.begin(), view_.end(), [&](int a, int b) {
         const FileEntry& ea = entries_[a];
         const FileEntry& eb = entries_[b];
+        if (driveView_) return ea.path < eb.path;
         if (ea.directory != eb.directory) {
             return ea.directory;
         }
@@ -1003,6 +1046,7 @@ void FileList::setDropTargetRow(int viewRow) {
 }
 
 void FileList::beginRename(int allIndex) {
+    if (driveView_) return;
     if (const FileEntry* entry = entryAt(allIndex); entry && !entry->recycleId.empty()) return;
     const int row = viewRowOf(allIndex);
     if (row < 0) {
@@ -1032,7 +1076,7 @@ void FileList::beginRename(int allIndex) {
         editH = rowHeightPixels() - theme::Scale(4, dpi_);
     } else {
         const RECT cell = cellRect(row);
-        if (viewMode_ == ViewMode::OneColumn || viewMode_ == ViewMode::TwoColumns) {
+        if (viewMode() == ViewMode::OneColumn || viewMode() == ViewMode::TwoColumns) {
             editX = cell.left + pad + iconSizePixels() + pad;
             editW = std::max(theme::Scale(50, dpi_),
                              static_cast<int>(cell.right) - editX - pad);
@@ -1196,6 +1240,7 @@ void FileList::paint(HDC target) {
 
     SetBkMode(dc, TRANSPARENT);
     HGDIOBJ oldFont = SelectObject(dc, font_);
+    if (driveView_) ensureDriveFont(dc);
 
     // Header (details only).
     if (detailsMode() && headerHeight > 0) {
@@ -1462,6 +1507,68 @@ void FileList::drawRow(HDC dc, int viewRow, int y, int width) {
               DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
 }
 
+void FileList::drawDrive(HDC dc, const FileEntry& entry, const RECT& cell) {
+    const int pad = theme::Scale(theme::kDrivePadding, dpi_);
+    const int gap = theme::Scale(theme::kDriveBarGap, dpi_);
+    const int line = theme::Scale(fontSize_ * 2, dpi_);
+    const int icon = iconSizePixels();
+    const int x = cell.left + pad;
+    const int y = cell.top + (cell.bottom - cell.top - icon) / 2;
+    const auto p = [icon](int value) { return MulDiv(value, icon, 36); };
+    const POINT top[] = {{x + p(6), y + p(5)}, {x + p(30), y + p(5)},
+                         {x + p(35), y + p(20)}, {x + p(1), y + p(20)}};
+    HGDIOBJ oldPen = SelectObject(dc, GetStockObject(NULL_PEN));
+    HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(DC_BRUSH));
+    SetDCBrushColor(dc, theme::kDriveTop);
+    Polygon(dc, top, static_cast<int>(std::size(top)));
+    SetDCBrushColor(dc, theme::kDriveFace);
+    RoundRect(dc, x + p(1), y + p(19), x + p(35), y + p(31), p(4), p(4));
+    SetDCBrushColor(dc, theme::kSuccess);
+    Ellipse(dc, x + p(5), y + p(23), x + p(9), y + p(27));
+    SetDCBrushColor(dc, theme::kPanelAlt);
+    for (int i = 20; i < 32; i += 4)
+        Rectangle(dc, x + p(i), y + p(23), x + p(i + 2), y + p(27));
+    SelectObject(dc, oldBrush);
+    SelectObject(dc, oldPen);
+
+    const int left = x + icon + pad;
+    const int right = cell.right - pad;
+    if (right <= left) return;
+    const UINT flags = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX;
+    RECT name{left, cell.top + pad, right, cell.top + pad + line};
+    SetTextColor(dc, theme::kText);
+    // Keep the identifying " (X:)" visible even when the volume label is long.
+    const int length = static_cast<int>(entry.name.size());
+    SIZE extent{};
+    GetTextExtentPoint32W(dc, entry.name.c_str(), length, &extent);
+    if (length > 5 && extent.cx > right - left) {
+        const wchar_t* suffix = entry.name.c_str() + length - 5;
+        GetTextExtentPoint32W(dc, suffix, 5, &extent);
+        RECT letter = name;
+        letter.left = std::max(name.left, name.right - extent.cx);
+        name.right = letter.left;
+        DrawTextW(dc, entry.name.c_str(), length - 5, &name, flags);
+        DrawTextW(dc, suffix, 5, &letter, flags);
+    } else {
+        DrawTextW(dc, entry.name.c_str(), length, &name, flags);
+    }
+
+    if (!entry.drive) return;
+    const DriveSpace& space = *entry.drive;
+    RECT bar{left, name.bottom + gap, right, name.bottom + gap + theme::Scale(theme::kDriveBarHeight, dpi_)};
+    if (space.total) {
+        Fill(dc, bar, theme::kDriveTrack);
+        RECT used = bar;
+        used.right = left + space.usedWidth(right - left);
+        if (used.right > left) Fill(dc, used, space.low() ? theme::kDanger : theme::kAccent);
+    }
+    RECT detail{left, space.total ? bar.bottom + gap : name.bottom + gap, right, cell.bottom - pad};
+    const auto oldFont = driveFont_ ? SelectObject(dc, driveFont_) : nullptr;
+    SetTextColor(dc, theme::kTextDim);
+    DrawTextW(dc, space.text.c_str(), -1, &detail, flags);
+    if (oldFont) SelectObject(dc, oldFont);
+}
+
 void FileList::drawTile(HDC dc, int viewRow, const RECT& cell, bool selected, bool hover,
                         bool dropTarget) {
     const int all = view_[viewRow];
@@ -1481,7 +1588,9 @@ void FileList::drawTile(HDC dc, int viewRow, const RECT& cell, bool selected, bo
         Fill(dc, background, theme::kRowHover);
     }
 
-    if (viewMode_ == ViewMode::OneColumn || viewMode_ == ViewMode::TwoColumns) {
+    if (driveView_) {
+        drawDrive(dc, entry, cell);
+    } else if (viewMode() == ViewMode::OneColumn || viewMode() == ViewMode::TwoColumns) {
         const int iconX = cell.left + pad;
         const int iconY = cell.top + (static_cast<int>(cell.bottom - cell.top) - icon) / 2;
         HBITMAP preview = previewFor(entry, all, icon);
@@ -1594,14 +1703,12 @@ LRESULT FileList::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
     case WM_ERASEBKGND:
         return 1;
     case WM_SIZE:
-        dpi_ = DpiOfWindow(hwnd_);
         ensureFont();
         updateMetrics();
         clampScroll();
         invalidate();
         return 0;
     case WM_DPICHANGED:
-        dpi_ = HIWORD(wParam);
         ensureFont();
         updateMetrics();
         clampScroll();
@@ -1857,7 +1964,7 @@ LRESULT FileList::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             if ((keys & MK_SHIFT) != 0) {
                 setFont(fontFace_, fontSize_ + (delta > 0 ? 1 : -1));
                 notify(filelist_events::kFontSizeChanged);
-            } else {
+            } else if (!driveView_) {
                 const int next = std::max(0, std::min(ViewModeCount() - 1,
                                                        static_cast<int>(viewMode_) +
                                                            (delta > 0 ? 1 : -1)));
@@ -1991,6 +2098,14 @@ LRESULT FileList::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                                   towlower(typeBuffer_.front()) == towlower(c);
             if (!repeated) typeBuffer_.push_back(c);
             const std::wstring lower = ToLower(typeBuffer_);
+            if (driveView_ && lower.size() == 1) {
+                for (int row = 0; row < rowCount(); ++row) {
+                    if (towlower(entries_[view_[row]].path.front()) == lower.front()) {
+                        setFocusedRow(row, false, false);
+                        return 0;
+                    }
+                }
+            }
             // Single letters cycle from the next row; longer prefixes refine the current match.
             const int start = focusRow_ >= 0 ? focusRow_ + (lower.size() == 1 ? 1 : 0) : 0;
             for (size_t pass = 0; pass < 2; ++pass) {

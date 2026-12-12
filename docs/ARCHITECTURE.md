@@ -327,6 +327,21 @@ The layout follows Microsoft's [MFT structures](https://learn.microsoft.com/en-u
 and [multisector fixups](https://learn.microsoft.com/en-us/windows/win32/devnotes/multi-sector-header).
 
 
+## This PC
+
+The virtual location `shell:MyComputerFolder` participates in history and session
+restore. Drive roots navigate up to it. `DriveList` lists logical drive letters
+immediately, then uses Windows thread pool callbacks to read local volume labels
+and capacity. Mapped drives are listed without querying network shares. Callbacks
+hold weak references to the current scan, so changing tabs or refreshing discards
+stale readings. The UI collects results only while a scan is pending.
+
+`FileList` displays drives in letter order in two columns, independently of
+the saved folder view. The bar shows used space and turns red at 10% free or
+less. An unavailable reading has a text status and no bar. Drive roots support
+navigation and properties. File edits, drops, recursive search and folder-size
+scans are disabled in this view.
+
 ## Recycle Bin
 
 Recycle Bin is a virtual Location serialized as shell:RecycleBinFolder.

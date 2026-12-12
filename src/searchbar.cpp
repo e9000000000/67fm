@@ -107,7 +107,9 @@ void SearchBar::setFont(const std::wstring& face, int points) {
     invalidate();
 }
 
-void SearchBar::show() {
+void SearchBar::show(bool drivesOnly) {
+    drivesOnly_ = drivesOnly;
+    setRecursive(recursive_);
     visible_ = true;
     ShowWindow(hwnd_, SW_SHOW);
     computeLayout();
@@ -121,19 +123,13 @@ void SearchBar::hide() {
         SetFocus(parent_);
     }
     ShowWindow(hwnd_, SW_HIDE);
+    SetWindowTextW(edit_, L"");
 }
 
 void SearchBar::focus() {
     if (edit_) {
         SetFocus(edit_);
         SendMessageW(edit_, EM_SETSEL, 0, -1);
-    }
-}
-
-void SearchBar::clear() {
-    if (edit_) {
-        SetWindowTextW(edit_, L"");
-        notify(searchbar_events::kFilter);
     }
 }
 
@@ -200,7 +196,8 @@ void SearchBar::computeLayout() {
                       controlTop + controlHeight};
     scopeRect_ = RECT{closeRect_.left - gap - scopeWidth, controlTop,
                       closeRect_.left - gap, controlTop + controlHeight};
-    editRect_ = RECT{margin, editTop, scopeRect_.left - gap, editTop + editHeight};
+    const int editRight = (drivesOnly_ ? closeRect_.left : scopeRect_.left) - gap;
+    editRect_ = RECT{margin, editTop, editRight, editTop + editHeight};
     if (edit_) {
         SetWindowPos(edit_, nullptr, editRect_.left, editRect_.top,
                      std::max(1, static_cast<int>(editRect_.right - editRect_.left)),
@@ -230,13 +227,15 @@ void SearchBar::paint(HDC target) {
     if (closeHover_) {
         Fill(dc, closeRect_, theme::kPanelAlt);
     }
-    if (scopeHover_ || recursive_) {
-        Fill(dc, scopeRect_, recursive_ ? theme::kSelection : theme::kPanelAlt);
+    if (!drivesOnly_) {
+        if (scopeHover_ || recursive_) {
+            Fill(dc, scopeRect_, recursive_ ? theme::kSelection : theme::kPanelAlt);
+        }
+        SetTextColor(dc, recursive_ ? theme::kText : theme::kTextDim);
+        RECT scopeText = scopeRect_;
+        DrawTextW(dc, recursive_ ? L"Subfolders" : L"This folder", -1, &scopeText,
+                  DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
     }
-    SetTextColor(dc, recursive_ ? theme::kText : theme::kTextDim);
-    RECT scopeText = scopeRect_;
-    DrawTextW(dc, recursive_ ? L"Subfolders" : L"This folder", -1, &scopeText,
-              DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
 
     const int cx = (closeRect_.left + closeRect_.right) / 2;
     const int cy = (closeRect_.top + closeRect_.bottom) / 2;
@@ -264,7 +263,7 @@ bool SearchBar::pointInClose(int x, int y) const {
 }
 
 bool SearchBar::pointInScope(int x, int y) const {
-    return x >= scopeRect_.left && x < scopeRect_.right && y >= scopeRect_.top &&
+    return !drivesOnly_ && x >= scopeRect_.left && x < scopeRect_.right && y >= scopeRect_.top &&
            y < scopeRect_.bottom;
 }
 
@@ -276,9 +275,9 @@ void SearchBar::toggleRecursive() {
 void SearchBar::setRecursive(bool recursive) {
     recursive_ = recursive;
     if (edit_) {
-        SendMessageW(edit_, EM_SETCUEBANNER, TRUE,
-                     reinterpret_cast<LPARAM>(recursive_ ? L"Filter folder and subfolders"
-                                                         : L"Filter this folder"));
+        const wchar_t* cue = drivesOnly_ ? L"Filter drives" :
+                             recursive_ ? L"Filter folder and subfolders" : L"Filter this folder";
+        SendMessageW(edit_, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(cue));
     }
     invalidate();
 }
@@ -346,7 +345,7 @@ LRESULT SearchBar::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         return reinterpret_cast<LRESULT>(editBrush_);
     }
     case WM_COMMAND:
-        if (LOWORD(wParam) == kEditId && HIWORD(wParam) == EN_CHANGE) {
+        if (visible_ && LOWORD(wParam) == kEditId && HIWORD(wParam) == EN_CHANGE) {
             notify(searchbar_events::kFilter);
         }
         return 0;

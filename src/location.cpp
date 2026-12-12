@@ -24,6 +24,13 @@ Location Location::RecycleBin() {
     return location;
 }
 
+Location Location::ThisPc() {
+    Location location;
+    location.thisPc = true;
+    location.fsPath = L"shell:MyComputerFolder";
+    return location;
+}
+
 Location Location::FileSystem(std::wstring path) {
     Location location;
     location.archive = false;
@@ -50,6 +57,7 @@ std::wstring Location::ToString() const {
 }
 
 std::wstring Location::DisplayName() const {
+    if (thisPc) return L"This PC";
     if (recycleBin) return L"Recycle Bin";
     if (!archive) {
         const std::wstring name = FileNameOf(fsPath);
@@ -65,7 +73,7 @@ std::wstring Location::DisplayName() const {
 }
 
 std::wstring Location::Join(const std::wstring& name) const {
-    if (recycleBin) return ToString();
+    if (IsVirtual()) return ToString();
     if (!archive) {
         return JoinPath(fsPath, name);
     }
@@ -76,10 +84,10 @@ std::wstring Location::Join(const std::wstring& name) const {
 }
 
 std::wstring Location::ParentPath() const {
-    if (recycleBin) return {};
+    if (IsVirtual()) return {};
     if (!archive) {
-        const std::wstring parent = ParentDirectory(fsPath);
-        return PathsEqual(parent, fsPath) ? std::wstring() : parent;
+        Location parent;
+        return Up(parent) ? parent.ToString() : std::wstring();
     }
     if (!inner.empty()) {
         const size_t slash = inner.find_last_of(L'\\');
@@ -90,12 +98,14 @@ std::wstring Location::ParentPath() const {
 }
 
 bool Location::Up(Location& out) const {
-    if (recycleBin) return false;
+    if (IsVirtual()) return false;
     if (!archive) {
-        const std::wstring parent = ParentDirectory(fsPath);
-        if (PathsEqual(parent, fsPath)) {
-            return false;
+        if (fsPath.size() == 3 && fsPath[1] == L':' && fsPath[2] == L'\\') {
+            out = ThisPc();
+            return true;
         }
+        const std::wstring parent = ParentDirectory(fsPath);
+        if (PathsEqual(parent, fsPath)) return false;
         out = FileSystem(parent);
         return true;
     }
@@ -109,8 +119,8 @@ bool Location::Up(Location& out) const {
 }
 
 bool Location::Equals(const Location& other) const {
-    if (recycleBin != other.recycleBin) return false;
-    if (recycleBin) return true;
+    if (recycleBin != other.recycleBin || thisPc != other.thisPc) return false;
+    if (IsVirtual()) return true;
     if (archive != other.archive) {
         return false;
     }
@@ -118,6 +128,20 @@ bool Location::Equals(const Location& other) const {
         return false;
     }
     return !archive || _wcsicmp(inner.c_str(), other.inner.c_str()) == 0;
+}
+
+bool ParseVirtualLocation(const std::wstring& text, Location& out) {
+    if (_wcsicmp(text.c_str(), L"shell:MyComputerFolder") == 0 ||
+        _wcsicmp(text.c_str(), L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}") == 0) {
+        out = Location::ThisPc();
+        return true;
+    }
+    if (_wcsicmp(text.c_str(), L"shell:RecycleBinFolder") == 0 ||
+        _wcsicmp(text.c_str(), L"::{645FF040-5081-101B-9F08-00AA002F954E}") == 0) {
+        out = Location::RecycleBin();
+        return true;
+    }
+    return false;
 }
 
 bool ParseLocation(const std::wstring& text, Location& out, std::wstring& error) {
@@ -130,9 +154,7 @@ bool ParseLocation(const std::wstring& text, Location& out, std::wstring& error)
         return false;
     }
 
-    if (_wcsicmp(clean.c_str(), L"shell:RecycleBinFolder") == 0 ||
-        _wcsicmp(clean.c_str(), L"::{645FF040-5081-101B-9F08-00AA002F954E}") == 0) {
-        out = Location::RecycleBin();
+    if (ParseVirtualLocation(clean, out)) {
         error.clear();
         return true;
     }

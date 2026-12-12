@@ -3,13 +3,17 @@
 #include <windows.h>
 
 #include <atomic>
+#include <memory>
 #include <string>
 #include <vector>
+
+struct DriveSpace;
 
 struct FileEntry {
     std::wstring name;
     std::wstring path;       // full filesystem path, when applicable
     std::vector<unsigned char> recycleId; // Shell child PIDL; empty for ordinary entries
+    std::shared_ptr<const DriveSpace> drive; // Only populated for This PC tiles
     std::wstring inner;      // path inside an archive, when applicable
     unsigned long long size = 0;
     FILETIME modified{};

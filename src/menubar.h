@@ -14,6 +14,7 @@ struct MenuState {
     bool showHidden = false;
     bool canExtract = false;
     bool recycleBin = false;
+    bool thisPc = false;
     bool isDefaultFileManager = false;
     int sortColumn = 0;
     bool sortAscending = true;
