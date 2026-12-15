@@ -51,8 +51,15 @@ if /I "%MODE%"=="debug" (
     set "OUTPUT=build\67fm.exe"
 )
 
+set "WEBP=third_party\libwebp"
+echo Compiling WebP decoder...
+if not exist build\webp mkdir build\webp
+rem Keep libwebp's pixel conversion warnings and configuration local to its C sources.
+cl %CFLAGS% /c /MP4 /wd4244 /wd4310 /I%WEBP% /DHAVE_CONFIG_H /Fobuild\webp\ %WEBP%\src\dec\*.c %WEBP%\src\dsp\*.c %WEBP%\src\utils\*.c
+if errorlevel 1 exit /b 1
+
 echo Compiling 67fm...
-cl %CFLAGS% /Fobuild\obj\ src\*.cpp third_party\miniz\miniz.c third_party\miniz\miniz_tdef.c third_party\miniz\miniz_tinfl.c third_party\miniz\miniz_zip.c /Fe:%OUTPUT% /link %LDFLAGS% build\app.res %LIBS%
+cl %CFLAGS% /I%WEBP% /Fobuild\obj\ src\*.cpp third_party\miniz\miniz.c third_party\miniz\miniz_tdef.c third_party\miniz\miniz_tinfl.c third_party\miniz\miniz_zip.c /Fe:%OUTPUT% /link %LDFLAGS% build\app.res build\webp\*.obj %LIBS%
 if errorlevel 1 (
     echo ERROR: 67fm build failed.
     exit /b 1

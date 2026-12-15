@@ -1,11 +1,15 @@
 #include "previews.h"
+#include "src/webp/decode.h"
 
+#include <io.h>
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <shobjidl.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -123,9 +127,12 @@ uint32_t BilinearSample(const RawBitmap& source, double x, double y) {
     return BlendSample(top, bottom, ty);
 }
 
-// Scales with bilinear filtering when enlarging and area averaging when
-// shrinking, so thumbnails are not blocky and do not alias.
-HBITMAP ScaleBitmap(const RawBitmap& source, int width, int height) {
+SIZE FitPreview(int width, int height, int size) {
+    const double scale = static_cast<double>(size) / std::max(width, height);
+    return {std::max(1L, std::lround(width * scale)), std::max(1L, std::lround(height * scale))};
+}
+
+HBITMAP CreatePreviewBitmap(int width, int height, void** bits) {
     BITMAPINFO dib{};
     dib.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     dib.bmiHeader.biWidth = width;
@@ -133,14 +140,15 @@ HBITMAP ScaleBitmap(const RawBitmap& source, int width, int height) {
     dib.bmiHeader.biPlanes = 1;
     dib.bmiHeader.biBitCount = 32;
     dib.bmiHeader.biCompression = BI_RGB;
+    return CreateDIBSection(nullptr, &dib, DIB_RGB_COLORS, bits, nullptr, 0);
+}
+
+// Scales with bilinear filtering when enlarging and area averaging when
+// shrinking, so thumbnails are not blocky and do not alias.
+HBITMAP ScaleBitmap(const RawBitmap& source, int width, int height) {
     void* bits = nullptr;
-    HBITMAP bitmap = CreateDIBSection(nullptr, &dib, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (!bitmap || !bits) {
-        if (bitmap) {
-            DeleteObject(bitmap);
-        }
-        return nullptr;
-    }
+    HBITMAP bitmap = CreatePreviewBitmap(width, height, &bits);
+    if (!bitmap) return nullptr;
     auto* target = static_cast<uint32_t*>(bits);
     const double scaleX = static_cast<double>(source.width) / width;
     const double scaleY = static_cast<double>(source.height) / height;
@@ -197,6 +205,49 @@ HBITMAP ScaleBitmap(const RawBitmap& source, int width, int height) {
     return bitmap;
 }
 
+// Browser downloads can contain WebP even when their suggested name ends in
+// .png or .jpg. Probe the bytes only when the shell couldn't supply an image.
+HBITMAP LoadWebP(const std::wstring& path, int size) {
+    std::unique_ptr<FILE, decltype(&fclose)> file(_wfopen(path.c_str(), L"rb"), fclose);
+    if (!file) return nullptr;
+    uint8_t header[12];
+    if (fread(header, 1, sizeof(header), file.get()) != sizeof(header) ||
+        memcmp(header, "RIFF", 4) || memcmp(header + 8, "WEBP", 4)) return nullptr;
+
+    // Bound both the compressed input and the decoder's full-resolution work.
+    const auto length = _filelengthi64(_fileno(file.get()));
+    if (length <= 12 || length > 64 * 1024 * 1024) return nullptr;
+    std::vector<uint8_t> data(static_cast<size_t>(length));
+    memcpy(data.data(), header, sizeof(header));
+    const size_t remaining = data.size() - sizeof(header);
+    if (fread(data.data() + sizeof(header), 1, remaining, file.get()) != remaining) return nullptr;
+    file.reset();
+
+    WebPDecoderConfig config{};
+    if (!WebPInitDecoderConfig(&config) ||
+        WebPGetFeatures(data.data(), data.size(), &config.input) != VP8_STATUS_OK ||
+        config.input.has_animation || config.input.width * config.input.height > 64 * 1024 * 1024)
+        return nullptr;
+
+    const SIZE fit = FitPreview(config.input.width, config.input.height, size);
+    void* bits = nullptr;
+    HBITMAP bitmap = CreatePreviewBitmap(fit.cx, fit.cy, &bits);
+    if (!bitmap) return nullptr;
+    config.options.use_scaling = 1;
+    config.options.scaled_width = fit.cx;
+    config.options.scaled_height = fit.cy;
+    config.output.colorspace = MODE_bgrA; // Premultiplied BGRA for AlphaBlend.
+    config.output.is_external_memory = 1;
+    config.output.u.RGBA.rgba = static_cast<uint8_t*>(bits);
+    config.output.u.RGBA.stride = fit.cx * 4;
+    config.output.u.RGBA.size = static_cast<size_t>(fit.cx) * fit.cy * 4;
+    const auto status = WebPDecode(data.data(), data.size(), &config);
+    WebPFreeDecBuffer(&config.output);
+    if (status == VP8_STATUS_OK) return bitmap;
+    DeleteObject(bitmap);
+    return nullptr;
+}
+
 HBITMAP LoadThumbnail(const std::wstring& path, int size) {
     HBITMAP source = nullptr;
     IShellItemImageFactory* factory = nullptr;
@@ -210,25 +261,12 @@ HBITMAP LoadThumbnail(const std::wstring& path, int size) {
         factory->GetImage(box, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK, &source);
         factory->Release();
     }
-    if (!source) {
-        return nullptr;
-    }
-
     RawBitmap raw;
-    if (!ReadRawBitmap(source, raw)) {
-        DeleteObject(source);
-        return nullptr;
-    }
-    DeleteObject(source);
-
-    // Preserve the source aspect ratio inside the square slot instead of
-    // stretching it.
-    const double scale = std::min(static_cast<double>(size) / raw.width,
-                                  static_cast<double>(size) / raw.height);
-    const int width = std::max(1, static_cast<int>(std::lround(raw.width * scale)));
-    const int height = std::max(1, static_cast<int>(std::lround(raw.height * scale)));
-    HBITMAP bitmap = ScaleBitmap(raw, width, height);
-    return bitmap;
+    const bool loaded = source && ReadRawBitmap(source, raw);
+    if (source) DeleteObject(source);
+    if (!loaded) return LoadWebP(path, size);
+    const SIZE fit = FitPreview(raw.width, raw.height, size);
+    return ScaleBitmap(raw, fit.cx, fit.cy);
 }
 
 }  // namespace

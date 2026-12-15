@@ -2,6 +2,7 @@
 
 1 RT_MANIFEST "app.manifest"
 1 ICON "app.ico"
+2 RCDATA "third_party\\libwebp\\COPYING"
 
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION 0,1,0,0

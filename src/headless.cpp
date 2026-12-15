@@ -537,6 +537,30 @@ int RunSelfTest(const std::wstring& logPath) {
         log.result(L"create temp folder", false, root);
     } else {
         log.result(L"create temp folder", true);
+        log.result(L"WebP data with a PNG name produces a transparent, aspect-fit preview", [&] {
+            // An 8 x 4 lossless WebP filled with half-transparent red.
+            constexpr unsigned char image[] = {
+                0x52, 0x49, 0x46, 0x46, 0x1c, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
+                0x56, 0x50, 0x38, 0x4c, 0x0f, 0x00, 0x00, 0x00, 0x2f, 0x07, 0xc0, 0x00,
+                0x10, 0x07, 0x10, 0xfd, 0x8f, 0xfe, 0x05, 0x22, 0xa2, 0xff, 0x01, 0x00
+            };
+            const auto path = JoinPath(root, L"browser image.png");
+            if (!WriteSmallFile(path, {reinterpret_cast<const char*>(image), sizeof(image)})) return false;
+            PreviewCache cache;
+            cache.get(0, path, 48);
+            const auto deadline = GetTickCount64() + 5000;
+            while (cache.pending() && GetTickCount64() < deadline) {
+                cache.collect();
+                Sleep(1);
+            }
+            BITMAP bitmap{};
+            const auto preview = cache.get(0, path, 48);
+            if (!preview || !GetObjectW(preview, sizeof(bitmap), &bitmap) ||
+                bitmap.bmWidth != 48 || bitmap.bmHeight != 24 || !bitmap.bmBits) return false;
+            const auto* bgra = static_cast<const unsigned char*>(bitmap.bmBits);
+            return bgra[0] == 0 && bgra[1] == 0 && bgra[2] == bgra[3] &&
+                   bgra[3] >= 126 && bgra[3] <= 129;
+        }());
         const std::wstring folder = JoinPath(root, L"folder");
         EnsureDirectory(folder);
         EnsureDirectory(JoinPath(folder, L"sub"));

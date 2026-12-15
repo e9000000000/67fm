@@ -69,7 +69,7 @@ Windows SDK 10.0.26100+.
 ```
 
 `build.bat` locates Visual Studio with `vswhere`, imports `vcvars64.bat`,
-compiles the vendored miniz C sources, and links one EXE with the static CRT
+compiles the vendored miniz and libwebp decoder sources, and links one EXE with the static CRT
 (`/MT`). Do not add a runtime DLL, installer, package manager, or third-party
 runtime dependency.
 
@@ -125,6 +125,7 @@ resources/
   app.manifest      per-monitor DPI, common controls v6
 third_party/
   miniz/            vendored miniz (MIT), unmodified; ZIP read/extract
+  libwebp/          static WebP decoder for thumbnails when shell decoding fails
 docs/
   PLAN.md           milestones and acceptance criteria
   ARCHITECTURE.md   detailed design
@@ -197,7 +198,7 @@ names, filesystem and archive location parsing, archive up/join/display, session
 and settings (including view mode, font face/size, and search-scope) round trips,
 single-instance payloads, drag-out `CF_HDROP` data, ZIP
 creation/listing/extraction/extract-all/search, and invalid paths. Expect
-`summary passed=72 failed=0`.
+`summary passed=73 failed=0`.
 
 Manual smoke (only when necessary, never in automated runs): tabs, breadcrumbs,
 Ctrl+F bottom filter and scope toggle, Ctrl+wheel zoom, category burger, rename,
@@ -234,6 +235,8 @@ drop, DPI 125/150/200%, second launch.
   512-result LRU cache is cleared on folder, view-mode, or font changes. Results
   from obsolete generations are discarded. The worker normalizes premultiplied
   alpha, resamples, and aspect-fits images. UI polling stops when work finishes.
+  If the shell cannot provide a thumbnail, check the file signature for WebP
+  even on .png or .jpg files. Keep this fallback on the same worker.
 - ZIP entry names are case-sensitive; navigation compares case-insensitively to
   match Windows expectations, extraction uses the exact entry name.
 - `mz_zip_reader_init_cfile` does not close the `FILE*`; `ZipArchive::Close` owns it.

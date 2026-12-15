@@ -36,7 +36,7 @@ the summary is not `failed=0`.
 - Type-ahead: repeated letters cycle case-insensitively and wrap to the top;
   different letters refine the prefix, and no match preserves selection.
 
-Expected summary: `summary passed=72 failed=0`.
+Expected summary: `summary passed=73 failed=0`.
 
 ## Manual (only when needed)
 
@@ -179,6 +179,10 @@ are discarded, and failures are cached until navigation. Extension checks allow 
 mixed image/source list measures set/sort/first paint; this excludes disk listing
 and image decoding. The benchmark is logged without a timing assertion, since
 shared-machine load varies.
+
+The thumbnail test writes an 8 × 4 translucent WebP with a `.png` filename in
+the temporary test directory. It checks that the real preview worker produces
+a 48 × 24 bitmap with premultiplied alpha.
 
 Manual smoke: open the reported `match-3-4/tests/unit` directory in Details and
 icon modes, then a directory of 1,000 images and videos. Scroll and switch folders while

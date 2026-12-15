@@ -91,6 +91,12 @@ Thumbnails are requested at twice the display slot (capped at 512 pixels),
 normalized to premultiplied BGRA, resampled with area averaging when shrinking
 and bilinear filtering when growing, and centered without changing aspect ratio.
 
+If the shell cannot supply a bitmap, the same worker checks for a WebP signature
+regardless of the suggested filename. The statically linked libwebp decoder
+scales still images directly into a premultiplied BGRA bitmap. The fallback
+accepts up to 64 MiB of compressed data and 67,108,864 source pixels.
+Animated WebP still depends on the shell.
+
 Font face and point size are two settings, both edited through the native
 `ChooseFont` dialog: **List Font** (file names/details) and **Interface Font**
 (tabs, menus, path bar, search bar). They are applied independently and persisted
