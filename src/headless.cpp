@@ -1,6 +1,7 @@
 #include "headless.h"
 
 #include <windows.h>
+#include <commctrl.h>
 #include <objidl.h>
 #include <shlobj.h>
 
@@ -314,6 +315,47 @@ int RunSelfTest(const std::wstring& logPath) {
             }
             if (host) DestroyWindow(host);
         }
+        OleUninitialize();
+        return ok;
+    }());
+    log.result(L"Shift+right-click requests shell actions and preserves selected rows", [] {
+        if (FAILED(OleInitialize(nullptr))) return false;
+        HWND host = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 800, 600,
+                                    nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        struct Request { UINT message; int row; } request{};
+        const SUBCLASSPROC capture = [](HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+                                        UINT_PTR, DWORD_PTR data) -> LRESULT {
+            if (msg == filelist_events::kShellContext || msg == filelist_events::kContext) {
+                *reinterpret_cast<Request*>(data) = {msg, static_cast<int>(wp)};
+                return 0;
+            }
+            return DefSubclassProc(hwnd, msg, wp, lp);
+        };
+        FileList list;
+        bool ok = false;
+        if (host && SetWindowSubclass(host, capture, 1, reinterpret_cast<DWORD_PTR>(&request)) &&
+            list.create(host, GetModuleHandleW(nullptr))) {
+            list.layout(0, 0, 800, 600);
+            list.setViewMode(ViewMode::OneColumn);
+            std::vector<FileEntry> entries(2);
+            entries[0].name = L"a";
+            entries[1].name = L"b";
+            list.setEntries(entries);
+            list.selectAll();
+            auto click = [&](int y, WPARAM keys, UINT expected, int row) {
+                request = {};
+                SendMessageW(list.hwnd(), WM_RBUTTONUP, keys, MAKELPARAM(10, y));
+                return request.message == expected && request.row == row;
+            };
+            ok = click(5, MK_SHIFT, filelist_events::kShellContext, 0) && list.selectedCount() == 2 &&
+                 click(599, MK_SHIFT, filelist_events::kShellContext, -1) &&
+                 click(5, 0, filelist_events::kContext, 0) && !IsWindowVisible(host);
+            list.selectIndex(1);
+            ok = ok && click(5, MK_SHIFT, filelist_events::kShellContext, 0) &&
+                 list.selectedCount() == 1 && list.focusedIndex() == 0;
+            RevokeDragDrop(list.hwnd());
+        }
+        if (host) DestroyWindow(host);
         OleUninitialize();
         return ok;
     }());

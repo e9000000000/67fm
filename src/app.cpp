@@ -20,6 +20,7 @@
 #include "ipc.h"
 #include "recyclebin.h"
 #include "shellintegration.h"
+#include "shellmenu.h"
 #include "theme.h"
 #include "util.h"
 #include "windowrect.h"
@@ -1598,9 +1599,23 @@ void App::showProperties() {
     }
 }
 
-void App::showFileContextMenu(POINT point, int viewRow) {
-    (void)viewRow;
+void App::showFileContextMenu(POINT point, int viewRow, bool shell) {
     Tab* tab = activeTab();
+    if (shell && tab && !tab->location.archive && !tab->location.recycleBin &&
+        (!tab->location.thisPc || viewRow >= 0)) {
+        const Location location = tab->location;
+        const auto paths = viewRow >= 0 ? fileList_.selectedPaths() : std::vector<std::wstring>{};
+        std::wstring error;
+        const auto result = ShowShellMenu(hwnd_, point, location.fsPath, paths, error);
+        // The shell runs a nested message loop and can open a different tab.
+        if (closing_ || tab != activeTab() || !tab->location.Equals(location)) return;
+        if (!error.empty()) setStatusMessage(error);
+        if (result == ShellMenuResult::Invoked) refreshActive();
+        if (result == ShellMenuResult::Delete && !location.thisPc &&
+            paths == fileList_.selectedPaths()) deleteSelection();
+        if (result != ShellMenuResult::Unavailable) return;
+    }
+
     const bool hasSelection = fileList_.hasSelection();
     const bool archive = tab && tab->location.archive;
     std::vector<MenuItem> items;
@@ -2578,9 +2593,10 @@ LRESULT App::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
     case filelist_events::kSelectionChanged:
         updateStatus();
         return 0;
+    case filelist_events::kShellContext:
     case filelist_events::kContext: {
         POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-        showFileContextMenu(point, static_cast<int>(wParam));
+        showFileContextMenu(point, static_cast<int>(wParam), message == filelist_events::kShellContext);
         return 0;
     }
     case filelist_events::kRenameCommit:

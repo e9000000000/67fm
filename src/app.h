@@ -124,7 +124,7 @@ private:
     void copyPath();
     void showProperties();
 
-    void showFileContextMenu(POINT point, int viewRow);
+    void showFileContextMenu(POINT point, int viewRow, bool shell);
     void showTabContextMenu(POINT point, int index);
     void handleDropPayload(const DropPayload& payload);
     void startDownload(const std::wstring& url, const std::wstring& folder);

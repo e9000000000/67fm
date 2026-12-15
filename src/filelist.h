@@ -27,6 +27,7 @@ constexpr UINT kDragFinished = WM_APP + 0x208;      // wParam: non-zero when a m
 constexpr UINT kViewModeChanged = WM_APP + 0x209;
 constexpr UINT kFontSizeChanged = WM_APP + 0x20A;
 constexpr UINT kColumnsChanged = WM_APP + 0x20B;
+constexpr UINT kShellContext = WM_APP + 0x20C;      // Shift+right-click, same payload as kContext
 }  // namespace filelist_events
 
 enum class ViewMode {

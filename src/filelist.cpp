@@ -1953,7 +1953,8 @@ LRESULT FileList::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         }
         POINT screen{x, y};
         ClientToScreen(hwnd_, &screen);
-        notify(filelist_events::kContext, static_cast<WPARAM>(row),
+        notify((wParam & MK_SHIFT) ? filelist_events::kShellContext : filelist_events::kContext,
+               static_cast<WPARAM>(row),
                static_cast<LPARAM>(MAKELPARAM(screen.x, screen.y)));
         return 0;
     }
