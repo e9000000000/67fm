@@ -1601,19 +1601,33 @@ void App::showProperties() {
 
 void App::showFileContextMenu(POINT point, int viewRow, bool shell) {
     Tab* tab = activeTab();
-    if (shell && tab && !tab->location.archive && !tab->location.recycleBin &&
-        (!tab->location.thisPc || viewRow >= 0)) {
+    if (shell) {
+        if (!tab || tab->location.archive || tab->location.recycleBin ||
+            (tab->location.thisPc && viewRow < 0)) {
+            setStatusMessage(L"No program actions here.");
+            return;
+        }
         const Location location = tab->location;
         const auto paths = viewRow >= 0 ? fileList_.selectedPaths() : std::vector<std::wstring>{};
         std::wstring error;
-        const auto result = ShowShellMenu(hwnd_, point, location.fsPath, paths, error);
-        // The shell runs a nested message loop and can open a different tab.
+        auto menu = GetProgramMenu(hwnd_, point, location.fsPath, paths, error);
         if (closing_ || tab != activeTab() || !tab->location.Equals(location)) return;
-        if (!error.empty()) setStatusMessage(error);
-        if (result == ShellMenuResult::Invoked) refreshActive();
-        if (result == ShellMenuResult::Delete && !location.thisPc &&
-            paths == fileList_.selectedPaths()) deleteSelection();
-        if (result != ShellMenuResult::Unavailable) return;
+        if (menu.items.empty()) {
+            setStatusMessage(error.empty() ? L"No program actions available." : error);
+            return;
+        }
+        const auto target = paths.empty() ? location.fsPath : paths.front();
+        menuBar_.showContextMenu(point, std::move(menu.items),
+            [this, tab, location, target, invoke = std::move(menu.invoke)](UINT id) {
+                if (closing_ || tab != activeTab() || !tab->location.Equals(location)) return;
+                const HRESULT hr = invoke(id);
+                if (closing_ || tab != activeTab() || !tab->location.Equals(location)) return;
+                if (SUCCEEDED(hr)) refreshActive();
+                else if (hr != HRESULT_FROM_WIN32(ERROR_CANCELLED))
+                    setStatusMessage(GetErrorText(L"Cannot run program action for " + target,
+                        HRESULT_FACILITY(hr) == FACILITY_WIN32 ? HRESULT_CODE(hr) : static_cast<DWORD>(hr)));
+            });
+        return;
     }
 
     const bool hasSelection = fileList_.hasSelection();
@@ -2685,6 +2699,7 @@ LRESULT App::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         DestroyWindow(hwnd_);
         return 0;
     case WM_DESTROY:
+        menuBar_.closeMenu();
         folderSizes_.cancel();
         saveSession();
         for (auto& thread : downloads_) {

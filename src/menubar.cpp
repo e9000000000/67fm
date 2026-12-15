@@ -36,6 +36,31 @@ MenuItem MakeSeparator() {
     return item;
 }
 
+void PrepareSubmenus(std::vector<MenuItem>& items) {
+    for (auto& item : items) {
+        if (item.children.empty()) continue;
+        PrepareSubmenus(item.children);
+        item.shortcut = L"\u203A";
+        const auto back = L"\u2039  " + item.label;
+        item.children.insert(item.children.begin(), MakeSeparator());
+        item.children.insert(item.children.begin(), MakeItem(0, back.c_str()));
+    }
+}
+
+void PaintIcon(HDC dc, HBITMAP image, int x, int y, int size) {
+    BITMAP bm{};
+    if (!GetObjectW(image, sizeof(bm), &bm)) return;
+    HDC source = CreateCompatibleDC(dc);
+    HGDIOBJ old = SelectObject(source, image);
+    BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    if (bm.bmBitsPixel != 32 ||
+        !AlphaBlend(dc, x, y, size, size, source, 0, 0, bm.bmWidth, bm.bmHeight, blend)) {
+        StretchBlt(dc, x, y, size, size, source, 0, 0, bm.bmWidth, bm.bmHeight, SRCCOPY);
+    }
+    SelectObject(source, old);
+    DeleteDC(source);
+}
+
 }  // namespace
 
 bool MenuBar::create(HWND parent, HINSTANCE instance) {
@@ -297,7 +322,9 @@ bool MenuBar::hasActivePopup() const {
 const std::vector<MenuItem>& MenuBar::activeItems() const {
     static const std::vector<MenuItem> empty;
     if (contextMode_) {
-        return contextItems_;
+        const auto* items = &contextItems_;
+        for (int index : contextPath_) items = &(*items)[index].children;
+        return *items;
     }
     if (openMenu_ >= 0 && openMenu_ < static_cast<int>(menus_.size())) {
         return menus_[openMenu_].items;
@@ -320,7 +347,7 @@ int MenuBar::popupWidth() const {
         SIZE shortcut{};
         GetTextExtentPoint32W(dc, item.label.c_str(), static_cast<int>(item.label.size()), &label);
         GetTextExtentPoint32W(dc, item.shortcut.c_str(), static_cast<int>(item.shortcut.size()), &shortcut);
-        int width = theme::Scale(24, dpi_) + label.cx + theme::Scale(20, dpi_);
+        int width = theme::Scale(onSelect_ ? 52 : 44, dpi_) + label.cx;
         if (!item.shortcut.empty()) {
             width += theme::Scale(18, dpi_) + shortcut.cx;
         }
@@ -413,7 +440,10 @@ void MenuBar::hidePopup() {
     }
     openMenu_ = -1;
     contextMode_ = false;
+    contextPath_.clear();
     contextItems_.clear();
+    onSelect_ = {};
+    scrollY_ = 0;
     hoverItem_ = -1;
     pressedItem_ = -1;
     invalidate();
@@ -422,11 +452,15 @@ void MenuBar::hidePopup() {
     }
 }
 
-void MenuBar::showContextMenu(POINT screenPoint, std::vector<MenuItem> items) {
+void MenuBar::showContextMenu(POINT screenPoint, std::vector<MenuItem> items,
+                              std::function<void(UINT)> onSelect) {
     if (items.empty()) {
         return;
     }
     hidePopup();
+    PrepareSubmenus(items);
+    contextPoint_ = screenPoint;
+    onSelect_ = std::move(onSelect);
     contextMode_ = true;
     contextItems_ = std::move(items);
     openMenu_ = -1;
@@ -437,36 +471,55 @@ void MenuBar::showContextMenu(POINT screenPoint, std::vector<MenuItem> items) {
         popup_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, kMenuPopupClass, L"",
                                  WS_POPUP, 0, 0, 100, 100, nullptr, nullptr, instance_, this);
         if (!popup_) {
-            contextMode_ = false;
-            contextItems_.clear();
+            hidePopup();
             return;
         }
     }
 
-    const int width = popupWidth();
-    const int height = popupHeight();
-    RECT work{};
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    int x = screenPoint.x;
-    int y = screenPoint.y;
-    if (x + width > work.right) {
-        x = work.right - width;
-    }
-    if (y + height > work.bottom) {
-        y = screenPoint.y - height;
-        if (y < work.top) {
-            y = work.top;
-        }
-    }
-    x = std::max(x, static_cast<int>(work.left));
-    y = std::max(y, static_cast<int>(work.top));
-
-    SetWindowPos(popup_, HWND_TOPMOST, x, y, width, height,
-                 SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    positionContextPopup();
     ShowWindow(popup_, SW_SHOW);
     SetForegroundWindow(popup_);
     SetFocus(popup_);
     SetCapture(popup_);
+    InvalidateRect(popup_, nullptr, FALSE);
+}
+
+void MenuBar::positionContextPopup() {
+    MONITORINFO monitor{sizeof(monitor)};
+    GetMonitorInfoW(MonitorFromPoint(contextPoint_, MONITOR_DEFAULTTONEAREST), &monitor);
+    const RECT& work = monitor.rcWork;
+    const LONG width = std::min<LONG>(popupWidth(), work.right - work.left);
+    const LONG height = std::min<LONG>(popupHeight(), work.bottom - work.top);
+    const LONG x = std::clamp(contextPoint_.x, work.left, work.right - width);
+    LONG y = contextPoint_.y;
+    if (y + height > work.bottom) y -= height;
+    y = std::clamp(y, work.top, work.bottom - height);
+    scrollY_ = 0;
+    hoverItem_ = pressedItem_ = -1;
+    SetWindowPos(popup_, HWND_TOPMOST, x, y, width, height, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    InvalidateRect(popup_, nullptr, FALSE);
+}
+
+void MenuBar::leaveSubmenu() {
+    if (contextPath_.empty()) return;
+    const int previous = contextPath_.back();
+    contextPath_.pop_back();
+    positionContextPopup();
+    hoverItem_ = previous;
+    revealPopupSelection();
+}
+
+void MenuBar::revealPopupSelection() {
+    RECT client{};
+    GetClientRect(popup_, &client);
+    const int padding = theme::Scale(4, dpi_);
+    int top = padding;
+    const auto& items = activeItems();
+    for (int i = 0; i < hoverItem_; ++i)
+        top += items[i].separator ? theme::Scale(9, dpi_) : popupItemHeight();
+    if (top < scrollY_ + padding) scrollY_ = top - padding;
+    else if (top + popupItemHeight() + padding > scrollY_ + client.bottom)
+        scrollY_ = top + popupItemHeight() + padding - client.bottom;
     InvalidateRect(popup_, nullptr, FALSE);
 }
 
@@ -493,12 +546,13 @@ void MenuBar::closeMenu() {
 }
 
 int MenuBar::itemFromPoint(int x, int y) const {
-    (void)x;
     if (!hasActivePopup()) {
         return -1;
     }
-    const int padding = theme::Scale(4, dpi_);
-    int cursorY = padding;
+    RECT client{};
+    GetClientRect(popup_, &client);
+    if (!PtInRect(&client, POINT{x, y})) return -1;
+    int cursorY = theme::Scale(4, dpi_) - scrollY_;
     const auto& items = activeItems();
     for (size_t i = 0; i < items.size(); ++i) {
         const int height = items[i].separator ? theme::Scale(9, dpi_) : popupItemHeight();
@@ -527,7 +581,7 @@ void MenuBar::paintPopup(HDC target) {
     HGDIOBJ oldFont = SelectObject(dc, font_);
 
     const int padding = theme::Scale(4, dpi_);
-    int cursorY = padding;
+    int cursorY = padding - scrollY_;
     const auto& items = activeItems();
     for (size_t i = 0; i < items.size(); ++i) {
         const MenuItem& item = items[i];
@@ -542,13 +596,17 @@ void MenuBar::paintPopup(HDC target) {
         if (static_cast<int>(i) == hoverItem_ && item.enabled) {
             FillRectColor(dc, row, theme::kPanelAlt);
         }
-        if (item.checked) {
+        if (item.icon) {
+            const int size = theme::Scale(16, dpi_);
+            PaintIcon(dc, item.icon, theme::Scale(10, dpi_),
+                      cursorY + (popupItemHeight() - size) / 2, size);
+        } else if (item.checked) {
             RECT check{theme::Scale(8, dpi_), cursorY, theme::Scale(24, dpi_), cursorY + popupItemHeight()};
             SetTextColor(dc, theme::kAccent);
             DrawTextW(dc, L"\u2713", -1, &check,
                       DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
         }
-        RECT labelRect{theme::Scale(28, dpi_), cursorY, width - theme::Scale(12, dpi_),
+        RECT labelRect{theme::Scale(onSelect_ ? 34 : 28, dpi_), cursorY, width - theme::Scale(12, dpi_),
                        cursorY + popupItemHeight()};
         RECT shortcutRect{};
         if (!item.shortcut.empty()) {
@@ -589,7 +647,7 @@ void MenuBar::paintPopup(HDC target) {
     DeleteDC(dc);
 }
 
-void MenuBar::executePopupItem(int index) {
+void MenuBar::executePopupItem(int index, bool keyboard) {
     if (!hasActivePopup()) {
         return;
     }
@@ -597,12 +655,28 @@ void MenuBar::executePopupItem(int index) {
     if (index < 0 || index >= static_cast<int>(items.size())) {
         return;
     }
-    const MenuItem item = items[index];
+    const MenuItem& item = items[index];
     if (item.separator || !item.enabled) {
         return;
     }
+    if (!contextPath_.empty() && index == 0) {
+        leaveSubmenu();
+        return;
+    }
+    if (!item.children.empty()) {
+        contextPath_.push_back(index);
+        positionContextPopup();
+        if (keyboard) {
+            hoverItem_ = 0;
+            movePopupSelection(1);
+        }
+        return;
+    }
+    const UINT id = item.id;
+    auto action = std::move(onSelect_);
     hidePopup();
-    SendMessageW(parent_, WM_COMMAND, item.id, 0);
+    if (action) action(id);
+    else SendMessageW(parent_, WM_COMMAND, id, 0);
 }
 
 void MenuBar::movePopupSelection(int direction) {
@@ -621,7 +695,7 @@ void MenuBar::movePopupSelection(int direction) {
         index = (index + direction + static_cast<int>(items.size())) % static_cast<int>(items.size());
         if (!items[index].separator && items[index].enabled) {
             hoverItem_ = index;
-            InvalidateRect(popup_, nullptr, FALSE);
+            revealPopupSelection();
             return;
         }
     }
@@ -723,6 +797,21 @@ LRESULT CALLBACK MenuBar::PopupWndProc(HWND hwnd, UINT message, WPARAM wParam, L
 
 LRESULT MenuBar::handlePopupMessage(UINT message, WPARAM wParam, LPARAM lParam) {
     switch (message) {
+    case WM_MOUSEWHEEL: {
+        RECT client{};
+        GetClientRect(popup_, &client);
+        const int limit = std::max(0, popupHeight() - static_cast<int>(client.bottom));
+        if (limit > 0) {
+            const int delta = MulDiv(GET_WHEEL_DELTA_WPARAM(wParam), popupItemHeight() * 3, WHEEL_DELTA);
+            scrollY_ = std::clamp(scrollY_ - delta, 0, limit);
+            POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            ScreenToClient(popup_, &pt);
+            hoverItem_ = itemFromPoint(pt.x, pt.y);
+            pressedItem_ = -1;
+            InvalidateRect(popup_, nullptr, FALSE);
+        }
+        return 0;
+    }
     case WM_PAINT: {
         PAINTSTRUCT ps{};
         HDC dc = BeginPaint(popup_, &ps);
@@ -777,7 +866,8 @@ LRESULT MenuBar::handlePopupMessage(UINT message, WPARAM wParam, LPARAM lParam) 
     case WM_KEYDOWN:
         switch (wParam) {
         case VK_ESCAPE:
-            hidePopup();
+            if (!contextPath_.empty()) leaveSubmenu();
+            else hidePopup();
             return 0;
         case VK_DOWN:
             movePopupSelection(1);
@@ -787,7 +877,11 @@ LRESULT MenuBar::handlePopupMessage(UINT message, WPARAM wParam, LPARAM lParam) 
             return 0;
         case VK_LEFT:
         case VK_RIGHT: {
-            if (openMenu_ >= 0) {
+            if (contextMode_) {
+                if (wParam == VK_LEFT) leaveSubmenu();
+                else if (hoverItem_ >= 0 && !activeItems()[hoverItem_].children.empty())
+                    executePopupItem(hoverItem_, true);
+            } else if (openMenu_ >= 0) {
                 const int next = (openMenu_ + (wParam == VK_RIGHT ? 1 : -1) +
                                   static_cast<int>(menus_.size())) % static_cast<int>(menus_.size());
                 hidePopup();
@@ -798,7 +892,7 @@ LRESULT MenuBar::handlePopupMessage(UINT message, WPARAM wParam, LPARAM lParam) 
         case VK_RETURN:
         case VK_SPACE:
             if (hoverItem_ >= 0) {
-                executePopupItem(hoverItem_);
+                executePopupItem(hoverItem_, true);
             }
             return 0;
         default:

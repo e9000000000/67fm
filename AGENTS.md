@@ -101,7 +101,7 @@ src/
   filelist.*        virtualized details view, selection, rename, OLE drop/drag
   dragout.*         custom CF_HDROP IDataObject/IDropSource for drag-out
   menubar.*         owner-drawn dark popup menu host
-  shellmenu.*       Shift+right-click Windows shell actions, icons and submenus
+  shellmenu.*       Shift+right-click app actions and icons for 67fm's own menu
   theme.h           palette and UI metrics
   location.*        filesystem vs archive location model and path parsing
   fs.*              directory enumeration and entry sorting
@@ -199,7 +199,7 @@ names, filesystem and archive location parsing, archive up/join/display, session
 and settings (including view mode, font face/size, and search-scope) round trips,
 single-instance payloads, drag-out `CF_HDROP` data, ZIP
 creation/listing/extraction/extract-all/search, and invalid paths. Expect
-`summary passed=74 failed=0`.
+`summary passed=75 failed=0`.
 
 Manual smoke (only when necessary, never in automated runs): tabs, breadcrumbs,
 Ctrl+F bottom filter and scope toggle, Ctrl+wheel zoom, category burger, rename,

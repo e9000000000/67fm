@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -27,6 +28,8 @@ struct MenuItem {
     bool separator = false;
     bool enabled = true;
     bool checked = false;
+    HBITMAP icon = nullptr;  // Borrowed for the lifetime of the context menu.
+    std::vector<MenuItem> children;
 };
 
 struct MenuDef {
@@ -43,7 +46,8 @@ public:
     void setState(const MenuState& state);
     void setFont(const std::wstring& face, int points);
     void openMenu(int index);
-    void showContextMenu(POINT screenPoint, std::vector<MenuItem> items);
+    void showContextMenu(POINT screenPoint, std::vector<MenuItem> items,
+                         std::function<void(UINT)> onSelect = {});
     void closeMenu();
     bool isOpen() const { return openMenu_ >= 0; }
     void invalidate();
@@ -69,7 +73,10 @@ private:
     int popupWidth() const;
     int popupHeight() const;
     void movePopupSelection(int direction);
-    void executePopupItem(int index);
+    void executePopupItem(int index, bool keyboard = false);
+    void positionContextPopup();
+    void leaveSubmenu();
+    void revealPopupSelection();
 
     HWND hwnd_ = nullptr;
     HWND parent_ = nullptr;
@@ -82,6 +89,10 @@ private:
     MenuState state_;
     std::vector<MenuDef> menus_;
     std::vector<MenuItem> contextItems_;
+    std::vector<int> contextPath_;
+    std::function<void(UINT)> onSelect_;
+    POINT contextPoint_{};
+    int scrollY_ = 0;
     bool contextMode_ = false;
     std::vector<RECT> titleRects_;
     int hoverTitle_ = -1;

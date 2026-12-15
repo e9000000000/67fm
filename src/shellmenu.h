@@ -1,11 +1,17 @@
 #pragma once
 
-#include <windows.h>
-#include <string>
-#include <vector>
+#include "menubar.h"
 
-enum class ShellMenuResult { Unavailable, Cancelled, Invoked, Delete };
+struct IContextMenu;
 
-// An empty selection requests the folder background menu.
-ShellMenuResult ShowShellMenu(HWND owner, POINT point, const std::wstring& folder,
-                              const std::vector<std::wstring>& paths, std::wstring& error);
+struct ProgramMenu {
+    std::vector<MenuItem> items;
+    // Keeps the original selection, shell handlers and menu bitmaps alive.
+    std::function<HRESULT(UINT)> invoke;
+};
+
+// An empty selection requests the folder background actions.
+ProgramMenu GetProgramMenu(HWND owner, POINT point, const std::wstring& folder,
+                           const std::vector<std::wstring>& paths, std::wstring& error);
+ProgramMenu ReadProgramMenu(HWND owner, POINT point, const std::wstring& directory,
+                            IContextMenu* menu, HRESULT& status);

@@ -4,6 +4,7 @@
 #include <commctrl.h>
 #include <objidl.h>
 #include <shlobj.h>
+#include <wrl/implements.h>
 
 #include <algorithm>
 #include <atomic>
@@ -28,11 +29,50 @@
 #include "ntfshelper.h"
 #include <cstring>
 #include "session.h"
+#include "shellmenu.h"
 #include "theme.h"
 #include "util.h"
 #include "zip.h"
 
 namespace {
+
+// Exercise the real HMENU reader without loading installed apps or showing UI.
+class TestMenu final : public Microsoft::WRL::RuntimeClass<
+        Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, IContextMenu> {
+public:
+    HBITMAP icon = CreateBitmap(16, 16, 1, 32, nullptr);
+    UINT invoked = UINT_MAX;
+    ~TestMenu() { DeleteObject(icon); }
+
+    HRESULT STDMETHODCALLTYPE QueryContextMenu(HMENU popup, UINT, UINT first, UINT, UINT) override {
+        HMENU child = CreatePopupMenu();
+        AppendMenuW(child, MF_STRING, first + 3, L"Extract &here");
+        AppendMenuW(child, MF_STRING | MF_DISABLED, first + 4, L"Disabled");
+        for (UINT i = 0; i < 4; ++i) {
+            MENUITEMINFOW item{sizeof(item)};
+            item.fMask = MIIM_STRING | MIIM_BITMAP | MIIM_ID | MIIM_SUBMENU;
+            item.wID = first + (i == 3 ? 6 : i);
+            item.dwTypeData = const_cast<LPWSTR>(i == 0 ? L"Supprimer" : L"Tools && &Apps");
+            item.hbmpItem = icon;
+            item.hSubMenu = i == 1 ? child : nullptr;
+            InsertMenuItemW(popup, i, TRUE, &item);
+        }
+        AppendMenuW(popup, MF_STRING, first + 5, L"Unknown plain command");
+        return MAKE_HRESULT(SEVERITY_SUCCESS, 0, 7);
+    }
+
+    HRESULT STDMETHODCALLTYPE GetCommandString(UINT_PTR offset, UINT flags, UINT*, LPSTR text,
+                                                UINT capacity) override {
+        if (flags != GCS_VERBW) return E_NOTIMPL;
+        const wchar_t* verb = offset == 0 ? L"Delete" : offset == 5 ? L"" : L"VendorTools";
+        return wcscpy_s(reinterpret_cast<wchar_t*>(text), capacity, verb) ? E_FAIL : S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE InvokeCommand(CMINVOKECOMMANDINFO* command) override {
+        invoked = LOWORD(reinterpret_cast<UINT_PTR>(command->lpVerb));
+        return S_OK;
+    }
+};
 
 struct TestLog {
     std::string text;
@@ -358,6 +398,19 @@ int RunSelfTest(const std::wstring& logPath) {
         if (host) DestroyWindow(host);
         OleUninitialize();
         return ok;
+    }());
+    log.result(L"Program menu filters shell verbs and preserves icons, submenus and command offsets", [] {
+        auto source = Microsoft::WRL::Make<TestMenu>();
+        if (!source || !source->icon) return false;
+        HRESULT hr = E_FAIL;
+        auto menu = ReadProgramMenu(GetDesktopWindow(), {}, L"C:\\", source.Get(), hr);
+        if (FAILED(hr) || menu.items.size() != 2 || !menu.invoke) return false;
+        const auto& group = menu.items[0];
+        return group.label == L"Tools & Apps" && group.icon == source->icon &&
+               group.children.size() == 2 && group.children[0].label == L"Extract here" &&
+               group.children[0].icon == source->icon && !group.children[1].enabled &&
+               menu.items[1].children.empty() && source->invoked == UINT_MAX &&
+               SUCCEEDED(menu.invoke(group.children[0].id)) && source->invoked == 3;
     }());
     log.result(L"This PC keeps two columns, paints usage and restores folder zoom", [] {
         if (FAILED(OleInitialize(nullptr))) return false;

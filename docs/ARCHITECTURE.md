@@ -17,6 +17,21 @@ The main window removes the native caption (`WS_CAPTION`), handles
 drags. Child controls return `HTTRANSPARENT` on empty tab-bar space. There is no
 status bar; transient messages are drawn at the right end of the breadcrumb row.
 
+## Program actions
+
+Shift+right-click queries the shell's `IContextMenu` for the whole selection
+or folder background. The native menu stays hidden. `shellmenu.cpp` reads
+labels, bitmaps, command IDs and nested menus into 67fm's `MenuItem` tree.
+Windows mixes app commands and built-in actions. The filter excludes known
+system verbs, keeps entries with usable icons and recognizes 7-Zip even when
+its icons are disabled. Iconless extensions and custom-drawn entries without
+text can be omitted. Equivalent top-level entries are collapsed.
+
+`MenuBar` paints each level in the same popup. Its selection callback keeps
+the original shell object and bitmaps alive until invocation or dismissal.
+The selected command goes to `IContextMenu::InvokeCommand` by offset, separate
+from 67fm's `WM_COMMAND` IDs.
+
 ## Tabs and navigation
 
 Tab width is `available / count`, so tabs always fill the caption row. The tab

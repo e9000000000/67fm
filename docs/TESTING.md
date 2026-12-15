@@ -35,20 +35,25 @@ the summary is not `failed=0`.
   on name collisions. The test never executes the shortcut.
 - Type-ahead: repeated letters cycle case-insensitively and wrap to the top;
   different letters refine the prefix, and no match preserves selection.
-- A hidden file list checks that Shift+right-click requests a shell menu for
+- A hidden file list checks that Shift+right-click requests program actions for
   the clicked item, a multi-selection or the background. Plain right-click
   requests the regular menu. No menu is displayed or command invoked.
+- A simulated shell extension checks filtering by canonical verb, duplicate
+  removal, labels, icons, disabled commands and dispatch of submenu offsets.
 
-Expected summary: `summary passed=74 failed=0`.
+Expected summary: `summary passed=75 failed=0`.
 
 ## Manual (only when needed)
 
 Do not use GUI automation in automated runs. For a release smoke test:
 
-- Shift+right-click a ZIP file in its containing folder. With 7-Zip shell
-  integration enabled, check its icon and extraction submenu. Try multiple
-  files, a folder, a drive and empty folder space. Escape should dismiss the
-  menu. Plain right-click, ZIP contents and Recycle Bin keep their 67fm menus.
+- Shift+right-click a ZIP file in its containing folder. Check that the dark
+  67fm popup shows app actions without Copy, Delete, Properties or duplicate
+  entries. With 7-Zip shell integration enabled, check its icon and extraction
+  submenu. Try multiple files, a folder, a drive and empty folder space.
+  Escape should go back one level or dismiss the root menu. Plain right-click
+  keeps the regular menu. Inside ZIPs and the Recycle Bin, Shift+right-click
+  should report that program actions are unavailable.
 - Open a folder, navigate with double-click and Backspace/Alt+Up.
 - Check brighter alternating rows and hover contrast; right-click an EXE and use
   Create shortcut. Confirm the new `.lnk` appears beside it and is selected.

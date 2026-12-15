@@ -2,11 +2,12 @@
 #include "shellmenu.h"
 #include "util.h"
 
-#include <commctrl.h>
+#include <algorithm>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <wrl/client.h>
 #include <memory>
+#include <string_view>
 
 namespace {
 using Microsoft::WRL::ComPtr;
@@ -59,110 +60,163 @@ HBITMAP SevenZipIcon(int size) {
     return nullptr;
 }
 
-// Some 7-Zip installs register commands but omit the menu bitmaps. Match the
-// canonical verbs, independent of the user's language or submenu settings.
-using MenuIcon = std::unique_ptr<HBITMAP__, decltype(&DeleteObject)>;
-
-void AddMissingIcons(HMENU popup, IContextMenu* menu, int size, MenuIcon& icon) {
-    const int count = GetMenuItemCount(popup);
-    for (int i = 0; i < count; ++i) {
-        MENUITEMINFOW item{sizeof(item)};
-        item.fMask = MIIM_ID | MIIM_BITMAP | MIIM_CHECKMARKS | MIIM_FTYPE | MIIM_SUBMENU;
-        if (!GetMenuItemInfoW(popup, i, TRUE, &item) || item.wID < kFirst || item.wID > kLast ||
-            (item.fType & (MFT_SEPARATOR | MFT_OWNERDRAW))) continue;
-        wchar_t verb[128]{};
-        if (FAILED(menu->GetCommandString(item.wID - kFirst, GCS_VERBW, nullptr,
-                reinterpret_cast<char*>(verb), ARRAYSIZE(verb))) || _wcsnicmp(verb, L"SevenZip", 8)) continue;
-        if (!item.hbmpItem && !item.hbmpChecked && !item.hbmpUnchecked) {
-            if (!icon) icon.reset(SevenZipIcon(size));
-            if (!icon) return;
-            item.fMask = MIIM_BITMAP;
-            item.hbmpItem = icon.get();
-            SetMenuItemInfoW(popup, i, TRUE, &item);
-        }
-        if (item.hSubMenu) AddMissingIcons(item.hSubMenu, menu, size, icon);
-    }
+// Windows mixes standard file operations and extension actions in one menu.
+// Use canonical verbs (never translated captions) to reject system commands.
+// An app bitmap is positive evidence even for extensions without a verb.
+// 7-Zip, in particular, can disable its bitmaps independently of its commands.
+bool IsAppAction(const std::wstring& verb, HBITMAP icon) {
+    if (verb.starts_with(L"sevenzip")) return true;
+    if (!icon || verb.starts_with(L"windows.") || verb.starts_with(L"opennew") ||
+        verb.starts_with(L"pinto") || verb.starts_with(L"unpin") ||
+        verb.ends_with(L"-bde-elev")) return false;
+    constexpr std::wstring_view standard[] = {
+        L"open", L"openas", L"openwith", L"explore", L"edit", L"print", L"printto",
+        L"cut", L"copy", L"paste", L"pastelink", L"link", L"delete", L"rename",
+        L"copyaspath", L"properties", L"sendto", L"new", L"previousversions",
+        L"runas", L"runasuser", L"troubleshoot", L"share", L"extract", L"compress",
+        L"format", L"eject", L"mount", L"burn", L"restore", L"refresh", L"image_search",
+        L"setdesktopwallpaper", L"rotate90", L"rotate270", L"play", L"find"
+    };
+    return std::find(std::begin(standard), std::end(standard), verb) == std::end(standard);
 }
 
-// Let Windows keep extension bitmaps, and forward owner-draw and lazy submenu
-// requests to the same context menu object for the lifetime of the popup.
-struct MenuEvents {
-    ComPtr<IContextMenu3> menu3;
-    ComPtr<IContextMenu2> menu2;
-
-    static LRESULT CALLBACK Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
-                                 UINT_PTR id, DWORD_PTR data) {
-        auto& events = *reinterpret_cast<MenuEvents*>(data);
-        if (msg == WM_NCDESTROY) {
-            RemoveWindowSubclass(hwnd, Proc, id);
-        } else if (msg == WM_INITMENUPOPUP || msg == WM_UNINITMENUPOPUP || msg == WM_MENUCHAR ||
-                   ((msg == WM_DRAWITEM || msg == WM_MEASUREITEM) && wp == 0)) {
-            LRESULT result = 0;
-            if (events.menu3) {
-                if (events.menu3->HandleMenuMsg2(msg, wp, lp, &result) == S_OK) return result;
-            } else if (events.menu2 && msg != WM_MENUCHAR &&
-                       events.menu2->HandleMenuMsg(msg, wp, lp) == S_OK) {
-                return msg == WM_DRAWITEM || msg == WM_MEASUREITEM;
-            }
+std::wstring MenuLabel(std::wstring_view text) {
+    std::wstring label;
+    for (size_t i = 0; i < text.size() && text[i] != L'\t'; ++i) {
+        if (text[i] == L'&') {
+            if (i + 1 == text.size() || text[i + 1] != L'&') continue;
+            ++i;
         }
-        return DefSubclassProc(hwnd, msg, wp, lp);
+        label += text[i];
+    }
+    return Trim(label);
+}
+
+HBITMAP MenuBitmap(HBITMAP bitmap) {
+    // A shell menu can use HBMMENU_CALLBACK and other pseudo-handles.
+    BITMAP bm{};
+    return bitmap && GetObjectW(bitmap, sizeof(bm), &bm) && bm.bmWidth > 0 && bm.bmHeight > 0
+               ? bitmap : nullptr;
+}
+
+struct ShellActions {
+    ComPtr<IContextMenu> menu;
+    ComPtr<IContextMenu2> dynamic;
+    std::unique_ptr<HBITMAP__, decltype(&DeleteObject)> sevenZip{nullptr, DeleteObject};
+    std::unique_ptr<HMENU__, decltype(&DestroyMenu)> root{CreatePopupMenu(), DestroyMenu};
+    std::vector<HMENU> initialized;
+
+    ~ShellActions() {
+        for (auto it = initialized.rbegin(); it != initialized.rend(); ++it) {
+            dynamic->HandleMenuMsg(WM_UNINITMENUPOPUP, reinterpret_cast<WPARAM>(*it), 0);
+        }
+    }
+
+    std::vector<MenuItem> read(HMENU popup, int size, int depth = 0, HBITMAP parentIcon = nullptr) {
+        std::vector<MenuItem> items;
+        if (depth > 8) return items;
+        const int count = GetMenuItemCount(popup);
+        bool separator = false;
+        for (int i = 0; i < count; ++i) {
+            wchar_t caption[1024]{};
+            MENUITEMINFOW info{sizeof(info)};
+            info.fMask = MIIM_ID | MIIM_BITMAP | MIIM_CHECKMARKS | MIIM_FTYPE | MIIM_SUBMENU |
+                         MIIM_STRING | MIIM_STATE;
+            info.dwTypeData = caption;
+            info.cch = ARRAYSIZE(caption);
+            if (!GetMenuItemInfoW(popup, i, TRUE, &info)) continue;
+            if (info.fType & MFT_SEPARATOR) {
+                separator = depth > 0 && !items.empty();
+                continue;
+            }
+            const bool validId = info.wID >= kFirst && info.wID <= kLast;
+            if (!validId && !info.hSubMenu) continue;
+            MenuItem item;
+            item.id = info.wID;
+            item.label = MenuLabel(caption);
+            if (item.label.empty()) continue;
+            item.enabled = !(info.fState & MFS_DISABLED);
+            item.checked = (info.fState & MFS_CHECKED) != 0;
+            item.icon = MenuBitmap(info.hbmpItem);
+            if (!item.icon) item.icon = MenuBitmap(item.checked ? info.hbmpChecked : info.hbmpUnchecked);
+            if (depth == 0) {
+                wchar_t name[256]{};
+                if (validId && FAILED(menu->GetCommandString(info.wID - kFirst, GCS_VERBW, nullptr,
+                        reinterpret_cast<char*>(name), ARRAYSIZE(name)))) name[0] = 0;
+                const auto verb = ToLower(name);
+                if (!IsAppAction(verb, item.icon)) continue;
+                if (verb.starts_with(L"sevenzip") && !item.icon) {
+                    if (!sevenZip) sevenZip.reset(SevenZipIcon(size));
+                    item.icon = sevenZip.get();
+                }
+                // Classic and packaged registrations can expose the same action.
+                if (std::any_of(items.begin(), items.end(), [&](const MenuItem& other) {
+                    return !_wcsicmp(other.label.c_str(), item.label.c_str()) &&
+                           other.children.empty() == (info.hSubMenu == nullptr);
+                })) continue;
+            } else if (!item.icon) {
+                item.icon = parentIcon;
+            }
+            if (info.hSubMenu) {
+                if (dynamic && SUCCEEDED(dynamic->HandleMenuMsg(WM_INITMENUPOPUP,
+                        reinterpret_cast<WPARAM>(info.hSubMenu), MAKELPARAM(i, 0))))
+                    initialized.push_back(info.hSubMenu);
+                item.children = read(info.hSubMenu, size, depth + 1, item.icon);
+                if (item.children.empty()) continue;
+            }
+            if (separator) {
+                items.emplace_back().separator = true;
+                separator = false;
+            }
+            items.push_back(std::move(item));
+        }
+        return items;
     }
 };
-
-HRESULT Invoke(HWND owner, POINT point, const std::wstring& directory,
-               IContextMenu* menu, UINT offset) {
-    CMINVOKECOMMANDINFOEX info{sizeof(info)};
-    info.fMask = CMIC_MASK_UNICODE | CMIC_MASK_PTINVOKE;
-    info.hwnd = owner;
-    info.lpVerb = MAKEINTRESOURCEA(offset);
-    info.lpVerbW = MAKEINTRESOURCEW(offset);
-    info.lpDirectoryW = directory.c_str();
-    info.nShow = SW_SHOWNORMAL;
-    info.ptInvoke = point;
-    return menu->InvokeCommand(reinterpret_cast<CMINVOKECOMMANDINFO*>(&info));
-}
 }  // namespace
 
-ShellMenuResult ShowShellMenu(HWND owner, POINT point, const std::wstring& folder,
-                              const std::vector<std::wstring>& paths, std::wstring& error) {
+ProgramMenu GetProgramMenu(HWND owner, POINT point, const std::wstring& folder,
+                           const std::vector<std::wstring>& paths, std::wstring& error) {
     error.clear();
-    const auto& target = paths.empty() ? folder : paths.front();
-    auto failure = [&](HRESULT hr, ShellMenuResult result) {
-        if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return ShellMenuResult::Cancelled;
-        error = GetErrorText(L"Windows menu for " + target,
-                             HRESULT_FACILITY(hr) == FACILITY_WIN32 ? HRESULT_CODE(hr) : static_cast<DWORD>(hr));
-        return result;
-    };
     ComPtr<IContextMenu> menu;
     HRESULT hr = GetMenuForPaths(owner, folder, paths, &menu);
-    if (FAILED(hr)) return failure(hr, ShellMenuResult::Unavailable);
-    MenuIcon icon(nullptr, DeleteObject);
-    std::unique_ptr<HMENU__, decltype(&DestroyMenu)> popup(CreatePopupMenu(), DestroyMenu);
-    if (!popup) return failure(HRESULT_FROM_WIN32(GetLastError()), ShellMenuResult::Unavailable);
-    hr = menu->QueryContextMenu(popup.get(), 0, kFirst, kLast, CMF_EXTENDEDVERBS);
-    if (FAILED(hr) || GetMenuItemCount(popup.get()) <= 0)
-        return failure(FAILED(hr) ? hr : E_FAIL, ShellMenuResult::Unavailable);
-    const int size = GetSystemMetricsForDpi(SM_CXSMICON, DpiOfWindow(owner));
-    AddMissingIcons(popup.get(), menu.Get(), size, icon);
+    ProgramMenu result;
+    if (SUCCEEDED(hr)) {
+        const auto directory = paths.empty() ? folder : DirectoryOf(paths.front());
+        result = ReadProgramMenu(owner, point, directory, menu.Get(), hr);
+    }
+    if (FAILED(hr)) {
+        error = GetErrorText(L"Cannot get program actions for " + (paths.empty() ? folder : paths.front()),
+                             HRESULT_FACILITY(hr) == FACILITY_WIN32 ? HRESULT_CODE(hr) : static_cast<DWORD>(hr));
+        return {};
+    }
+    return result;
+}
 
-    MenuEvents events;
-    if (FAILED(menu.As(&events.menu3))) menu.As(&events.menu2);
-    const UINT_PTR id = reinterpret_cast<UINT_PTR>(&events);
-    if (!SetWindowSubclass(owner, MenuEvents::Proc, id, id))
-        return failure(E_FAIL, ShellMenuResult::Unavailable);
-    const UINT command = TrackPopupMenuEx(popup.get(), TPM_RETURNCMD | TPM_RIGHTBUTTON,
-                                          point.x, point.y, owner, nullptr);
-    RemoveWindowSubclass(owner, MenuEvents::Proc, id);
-    if (command < kFirst || command > kLast || !IsWindow(owner)) return ShellMenuResult::Cancelled;
-
-    const UINT offset = command - kFirst;
-    // Shift is the gesture for opening this menu. Never turn Delete into Shift+Delete.
-    wchar_t verb[128]{};
-    if (!paths.empty() && SUCCEEDED(menu->GetCommandString(offset, GCS_VERBW, nullptr,
-            reinterpret_cast<char*>(verb), ARRAYSIZE(verb))) && !_wcsicmp(verb, L"delete"))
-        return ShellMenuResult::Delete;
-
-    hr = Invoke(owner, point, paths.empty() ? folder : DirectoryOf(target), menu.Get(), offset);
-    if (FAILED(hr)) return failure(hr, ShellMenuResult::Cancelled);
-    return ShellMenuResult::Invoked;
+ProgramMenu ReadProgramMenu(HWND owner, POINT point, const std::wstring& directory,
+                            IContextMenu* menu, HRESULT& status) {
+    auto actions = std::make_shared<ShellActions>();
+    actions->menu = menu;
+    if (!actions->root) {
+        status = E_OUTOFMEMORY;
+        return {};
+    }
+    status = menu->QueryContextMenu(actions->root.get(), 0, kFirst, kLast, CMF_EXTENDEDVERBS);
+    if (FAILED(status)) return {};
+    actions->menu.As(&actions->dynamic);
+    ProgramMenu result;
+    result.items = actions->read(actions->root.get(), GetSystemMetricsForDpi(SM_CXSMICON, DpiOfWindow(owner)));
+    result.invoke = [actions, owner, point, directory](UINT id) -> HRESULT {
+        if (id < kFirst || id > kLast || !IsWindow(owner)) return E_INVALIDARG;
+        CMINVOKECOMMANDINFOEX info{sizeof(info)};
+        info.fMask = CMIC_MASK_UNICODE | CMIC_MASK_PTINVOKE;
+        info.hwnd = owner;
+        info.lpVerb = MAKEINTRESOURCEA(id - kFirst);
+        info.lpVerbW = MAKEINTRESOURCEW(id - kFirst);
+        info.lpDirectoryW = directory.c_str();
+        info.nShow = SW_SHOWNORMAL;
+        info.ptInvoke = point;
+        return actions->menu->InvokeCommand(reinterpret_cast<CMINVOKECOMMANDINFO*>(&info));
+    };
+    return result;
 }

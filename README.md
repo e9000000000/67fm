@@ -28,9 +28,10 @@ fast: no browser engine, no installer, no telemetry, no background indexer.
   `name_2`, `name_3`, ... name), new folder, new file, delete to the Recycle Bin,
   properties, Open With, Show in Explorer, Open in Terminal, copy path.
 - **Program actions.** Hold `Shift` and right-click files, folders, or a drive
-  for the classic Windows menu with installed programs such as 7-Zip, their
-  icons, and submenus. Shift+right-click empty space for folder actions.
-  A regular right-click still opens the 67fm menu.
+  for a compact 67fm menu of installed app actions with icons. Click a group
+  such as 7-Zip to see its commands. Press Left or Esc to go back.
+  Shift+right-click empty space for folder actions. A regular right-click
+  still opens the usual file menu.
 - **Optional default file manager.** File → Set as Default File Manager makes
   `start .` and other folder opens use 67fm for this Windows user; Restore Windows
   Explorer Default undoes it. Special shell folders still belong to Explorer.
